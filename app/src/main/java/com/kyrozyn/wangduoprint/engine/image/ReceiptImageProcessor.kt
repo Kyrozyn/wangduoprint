@@ -65,13 +65,16 @@ object ReceiptImageProcessor {
 
     /**
      * Trims excess whitespace and scales the receipt cleanly to the target thermal print head width
-     * (384 dots for 58mm, 576 dots for 80mm). Returns null if the page is completely blank.
+     * (384 dots for 58mm, 576 dots for 80mm). Optionally scales content proportionally below 100%
+     * centered on the print head and compresses tall blank gaps between sections.
      */
     fun cropAndScale(
         image: GrayscaleImage,
         targetWidth: Int,
         smartAutoCrop: Boolean,
-        whiteThreshold: Int = DEFAULT_WHITE_THRESHOLD
+        whiteThreshold: Int = DEFAULT_WHITE_THRESHOLD,
+        printScalePercent: Int = 100,
+        compactVerticalSpacing: Boolean = false
     ): ProcessedPage? {
         require(targetWidth > 0) { "targetWidth must be positive: $targetWidth" }
 
@@ -99,22 +102,35 @@ object ReceiptImageProcessor {
         }
 
         val cropped = crop(image, cropLeft, cropTop, cropRight, cropBottom)
+        val clampedScalePercent = printScalePercent.coerceIn(60, 100)
+        val contentTargetWidth = (targetWidth * clampedScalePercent / 100f)
+            .roundToInt()
+            .coerceIn(64.coerceAtMost(targetWidth), targetWidth)
 
         // Safeguard tiny lone footers (e.g., "Page 2/2") so they don't blow up to full paper width
         val isTinyLoneFooter = smartAutoCrop &&
             cropped.height < TINY_FOOTER_MAX_HEIGHT &&
-            cropped.width < (targetWidth * TINY_FOOTER_WIDTH_RATIO)
+            cropped.width < (contentTargetWidth * TINY_FOOTER_WIDTH_RATIO)
 
-        val finalImage = if (isTinyLoneFooter) {
-            val scale = min(targetWidth.toFloat() / cropped.width.toFloat(), TINY_FOOTER_MAX_UPSCALE)
-            val drawW = (cropped.width * scale).roundToInt().coerceIn(1, targetWidth)
+        var finalImage = if (isTinyLoneFooter) {
+            val scale = min(contentTargetWidth.toFloat() / cropped.width.toFloat(), TINY_FOOTER_MAX_UPSCALE)
+            val drawW = (cropped.width * scale).roundToInt().coerceIn(1, contentTargetWidth)
             val drawH = (cropped.height * scale).roundToInt().coerceAtLeast(1)
             val resized = resizeGrayscale(cropped, drawW, drawH)
             centerOnWhiteCanvas(resized, targetWidth)
         } else {
-            val scale = targetWidth.toFloat() / cropped.width.toFloat()
+            val scale = contentTargetWidth.toFloat() / cropped.width.toFloat()
             val scaledH = (cropped.height * scale).roundToInt().coerceAtLeast(1)
-            resizeGrayscale(cropped, targetWidth, scaledH)
+            val resized = resizeGrayscale(cropped, contentTargetWidth, scaledH)
+            if (contentTargetWidth < targetWidth) {
+                centerOnWhiteCanvas(resized, targetWidth)
+            } else {
+                resized
+            }
+        }
+
+        if (compactVerticalSpacing) {
+            finalImage = compactBlankRows(finalImage, whiteThreshold = whiteThreshold)
         }
 
         return ProcessedPage(
@@ -126,6 +142,67 @@ object ReceiptImageProcessor {
             scaledWidth = finalImage.width,
             scaledHeight = finalImage.height
         )
+    }
+
+    /**
+     * Compresses tall contiguous all-white horizontal gaps (e.g., padding between Odoo POS sections)
+     * while leaving all ink rows and normal line spacing untouched.
+     */
+    fun compactBlankRows(
+        image: GrayscaleImage,
+        whiteThreshold: Int = DEFAULT_WHITE_THRESHOLD,
+        minPreservedRows: Int = 6,
+        maxBlankRunRows: Int = 12
+    ): GrayscaleImage {
+        val w = image.width
+        val h = image.height
+        val src = image.luminance
+
+        val keptRowIndices = ArrayList<Int>(h)
+        var y = 0
+        while (y < h) {
+            if (!isBlankRow(src, y, w, whiteThreshold)) {
+                keptRowIndices.add(y)
+                y++
+            } else {
+                var runEnd = y + 1
+                while (runEnd < h && isBlankRow(src, runEnd, w, whiteThreshold)) {
+                    runEnd++
+                }
+                val runLength = runEnd - y
+                val keepCount = if (runLength <= minPreservedRows) {
+                    runLength
+                } else {
+                    (minPreservedRows + (runLength - minPreservedRows) / 4).coerceAtMost(maxBlankRunRows)
+                }
+                for (i in 0 until keepCount) {
+                    keptRowIndices.add(y + i)
+                }
+                y = runEnd
+            }
+        }
+
+        if (keptRowIndices.size == h) {
+            return image
+        }
+
+        val outH = keptRowIndices.size.coerceAtLeast(1)
+        val out = IntArray(w * outH)
+        for (dstY in 0 until outH) {
+            val srcY = keptRowIndices[dstY]
+            System.arraycopy(src, srcY * w, out, dstY * w, w)
+        }
+        return GrayscaleImage(width = w, height = outH, luminance = out)
+    }
+
+    private fun isBlankRow(lum: IntArray, y: Int, width: Int, whiteThreshold: Int): Boolean {
+        val rowOffset = y * width
+        for (x in 0 until width) {
+            if (lum[rowOffset + x] < whiteThreshold) {
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -198,12 +275,16 @@ object ReceiptImageProcessor {
         targetWidth: Int,
         smartAutoCrop: Boolean,
         renderMode: RenderMode,
-        density: Int
+        density: Int,
+        printScalePercent: Int = 100,
+        compactVerticalSpacing: Boolean = false
     ): Pair<MonochromeImage, ProcessedPage>? {
         val processed = cropAndScale(
             image = image,
             targetWidth = targetWidth,
-            smartAutoCrop = smartAutoCrop
+            smartAutoCrop = smartAutoCrop,
+            printScalePercent = printScalePercent,
+            compactVerticalSpacing = compactVerticalSpacing
         ) ?: return null
 
         val mono = when (renderMode) {

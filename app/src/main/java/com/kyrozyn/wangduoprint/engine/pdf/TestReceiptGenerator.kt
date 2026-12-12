@@ -28,7 +28,7 @@ object TestReceiptGenerator {
 
         val qrSize = if (isWide) 200 else 160
         val lineHeight = (26f * scale)
-        val estimatedHeight = (940f * scale).toInt() + qrSize
+        val estimatedHeight = (980f * scale).toInt() + qrSize
 
         val bitmap = Bitmap.createBitmap(width, estimatedHeight, Bitmap.Config.ARGB_8888)
         val finalHeight: Int
@@ -129,6 +129,15 @@ object TestReceiptGenerator {
                 bodyPaint,
                 lineHeight
             )
+            y = drawKeyValueRow(
+                canvas,
+                width,
+                y,
+                "Scale",
+                "${settings.printScalePercent}%${if (settings.compactVerticalSpacing) " + Compact" else ""}",
+                bodyPaint,
+                lineHeight
+            )
             y = drawKeyValueRow(canvas, width, y, "Date", timestamp, bodyPaint, lineHeight)
 
             y += 6f * scale
@@ -181,14 +190,24 @@ object TestReceiptGenerator {
                 croppedBitmap.recycle()
             }
 
-            val mono = when (settings.renderMode) {
+            val processedResult = ReceiptImageProcessor.processPage(
+                image = grayscale,
+                targetWidth = width,
+                smartAutoCrop = false,
+                renderMode = settings.renderMode,
+                density = settings.printDensity,
+                printScalePercent = settings.printScalePercent,
+                compactVerticalSpacing = settings.compactVerticalSpacing
+            )
+
+            val mono = processedResult?.first ?: when (settings.renderMode) {
                 RenderMode.HIGH_CONTRAST_TEXT ->
                     ReceiptImageProcessor.binarizeThreshold(grayscale, settings.printDensity)
                 RenderMode.FLOYD_STEINBERG_DITHER ->
                     ReceiptImageProcessor.binarizeFloydSteinberg(grayscale, settings.printDensity)
             }
 
-            val debug = "TestReceipt ${width}x$finalHeight (${paper.label}, ${settings.renderMode.name}, Density=${settings.printDensity}%)"
+            val debug = "TestReceipt ${mono.width}x${mono.height} (${paper.label}, Scale=${settings.printScalePercent}%${if (settings.compactVerticalSpacing) ", Compact" else ""}, ${settings.renderMode.name}, Density=${settings.printDensity}%)"
             return mono to debug
         } finally {
             bitmap.recycle()

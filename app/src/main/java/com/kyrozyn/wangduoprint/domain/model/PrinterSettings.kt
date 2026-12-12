@@ -8,6 +8,8 @@ data class PrinterSettings(
     val renderMode: RenderMode = RenderMode.HIGH_CONTRAST_TEXT,
     val smartAutoCrop: Boolean = true,
     val useWidePaperForChrome: Boolean = true,
+    val printScalePercent: Int = 100,
+    val compactVerticalSpacing: Boolean = false,
     val feedLinesAfterPrint: Int = 4,
     val autoCutEnabled: Boolean = false,
     val cashDrawerEnabled: Boolean = false

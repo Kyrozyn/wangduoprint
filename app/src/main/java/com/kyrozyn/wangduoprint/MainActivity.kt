@@ -66,6 +66,8 @@ class MainActivity : ComponentActivity() {
                     onDensityChange = viewModel::setPrintDensity,
                     onSmartAutoCropChange = viewModel::setSmartAutoCrop,
                     onUseWidePaperForChromeChange = viewModel::setUseWidePaperForChrome,
+                    onPrintScaleChange = viewModel::setPrintScalePercent,
+                    onCompactVerticalSpacingChange = viewModel::setCompactVerticalSpacing,
                     onFeedLinesChange = viewModel::setFeedLines,
                     onAutoCutChange = viewModel::setAutoCut,
                     onCashDrawerChange = viewModel::setCashDrawer,

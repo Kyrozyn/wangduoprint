@@ -105,7 +105,9 @@ class PdfReceiptRasterizer(private val context: Context) {
                                 targetWidth = targetDots,
                                 smartAutoCrop = settings.smartAutoCrop,
                                 renderMode = settings.renderMode,
-                                density = settings.printDensity
+                                density = settings.printDensity,
+                                printScalePercent = settings.printScalePercent,
+                                compactVerticalSpacing = settings.compactVerticalSpacing
                             )
 
                             if (result != null) {
@@ -130,6 +132,10 @@ class PdfReceiptRasterizer(private val context: Context) {
                         append("${effectivePaper.label}(${targetDots}px)")
                         append(" | ${if (settings.useWidePaperForChrome) "WidePaper" else "NativeRoll"}")
                         append(" | ${if (settings.smartAutoCrop) "AutoCrop" else "FullWidth"}")
+                        append(" | Scale=${settings.printScalePercent}%")
+                        if (settings.compactVerticalSpacing) {
+                            append(" | CompactGaps")
+                        }
                         append(" | ${settings.renderMode.name}")
                         append(" | Density=${settings.printDensity}%")
                         append(" | ")

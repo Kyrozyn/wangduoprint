@@ -181,6 +181,74 @@ class ReceiptImageProcessorTest {
         assertTrue("80mm scaled output must preserve right-aligned prices", rightEdgeInk80)
     }
 
+    @Test
+    fun printScalePercent_scalesProportionallyAndCentersOnCanvas() {
+        val pageW = 384
+        val pageH = 600
+        val lum = IntArray(pageW * pageH) { 255 }
+        fillRect(lum, pageW, left = 0, top = 0, right = 383, bottom = 599, value = 20)
+
+        val full = ReceiptImageProcessor.cropAndScale(
+            image = GrayscaleImage(pageW, pageH, lum),
+            targetWidth = 384,
+            smartAutoCrop = true,
+            printScalePercent = 100
+        )!!
+        val compact = ReceiptImageProcessor.cropAndScale(
+            image = GrayscaleImage(pageW, pageH, lum),
+            targetWidth = 384,
+            smartAutoCrop = true,
+            printScalePercent = 80
+        )!!
+
+        assertEquals(384, compact.scaledWidth)
+        // 80% of 600 = 480 (approximately 20% shorter)
+        assertTrue(
+            "Expected compact height ~80% of full (${full.scaledHeight}), got ${compact.scaledHeight}",
+            compact.scaledHeight in 475..485
+        )
+
+        // Centered content inside 384px leaves ~38px white margins on both left and right
+        val midY = compact.scaledHeight / 2
+        val leftMarginWhite = (0 until 30).all { x -> compact.image.luminance[midY * 384 + x] >= 250 }
+        val rightMarginWhite = (354 until 384).all { x -> compact.image.luminance[midY * 384 + x] >= 250 }
+        val centerHasInk = compact.image.luminance[midY * 384 + 192] < 100
+
+        assertTrue("Left margin must remain white when scaled < 100%", leftMarginWhite)
+        assertTrue("Right margin must remain white when scaled < 100%", rightMarginWhite)
+        assertTrue("Center must contain receipt ink", centerHasInk)
+    }
+
+    @Test
+    fun compactVerticalSpacing_compressesLargeWhiteGapsWhilePreservingContentAndSmallGaps() {
+        val w = 100
+        val h = 100
+        val lum = IntArray(w * h) { 255 }
+
+        // Block 1: rows 0..9 (10 rows)
+        fillRect(lum, w, left = 10, top = 0, right = 89, bottom = 9, value = 10)
+        // Small gap: rows 10..13 (4 rows, <= minPreservedRows=6 -> preserved completely)
+        // Block 2: rows 14..23 (10 rows)
+        fillRect(lum, w, left = 10, top = 14, right = 89, bottom = 23, value = 10)
+        // Large gap: rows 24..73 (50 rows -> compressed to <= 12 rows)
+        // Block 3: rows 74..83 (10 rows)
+        fillRect(lum, w, left = 10, top = 74, right = 89, bottom = 83, value = 10)
+
+        val compacted = ReceiptImageProcessor.compactBlankRows(GrayscaleImage(w, h, lum))
+        assertEquals(w, compacted.width)
+        // 30 ink rows + 4 small gap rows + 12 max large gap rows + 12 trailing gap rows = ~46..58
+        assertTrue("Expected compacted height <= 60, got ${compacted.height}", compacted.height <= 60)
+
+        // All 30 original ink rows must still exist intact
+        var inkRowCount = 0
+        for (y in 0 until compacted.height) {
+            if (compacted.luminance[y * w + 50] < 100) {
+                inkRowCount++
+            }
+        }
+        assertEquals(30, inkRowCount)
+    }
+
     private fun fillRect(
         lum: IntArray,
         stride: Int,

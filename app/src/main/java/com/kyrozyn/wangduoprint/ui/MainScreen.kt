@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -123,6 +124,8 @@ fun MainScreen(
     onDensityChange: (Int) -> Unit,
     onSmartAutoCropChange: (Boolean) -> Unit,
     onUseWidePaperForChromeChange: (Boolean) -> Unit,
+    onPrintScaleChange: (Int) -> Unit,
+    onCompactVerticalSpacingChange: (Boolean) -> Unit,
     onFeedLinesChange: (Int) -> Unit,
     onAutoCutChange: (Boolean) -> Unit,
     onCashDrawerChange: (Boolean) -> Unit,
@@ -239,6 +242,8 @@ fun MainScreen(
                 onDensityChange = onDensityChange,
                 onSmartAutoCropChange = onSmartAutoCropChange,
                 onUseWidePaperForChromeChange = onUseWidePaperForChromeChange,
+                onPrintScaleChange = onPrintScaleChange,
+                onCompactVerticalSpacingChange = onCompactVerticalSpacingChange,
                 onFeedLinesChange = onFeedLinesChange,
                 onAutoCutChange = onAutoCutChange,
                 onCashDrawerChange = onCashDrawerChange,
@@ -329,6 +334,8 @@ private fun PrinterSetupContent(
     onDensityChange: (Int) -> Unit,
     onSmartAutoCropChange: (Boolean) -> Unit,
     onUseWidePaperForChromeChange: (Boolean) -> Unit,
+    onPrintScaleChange: (Int) -> Unit,
+    onCompactVerticalSpacingChange: (Boolean) -> Unit,
     onFeedLinesChange: (Int) -> Unit,
     onAutoCutChange: (Boolean) -> Unit,
     onCashDrawerChange: (Boolean) -> Unit,
@@ -380,11 +387,15 @@ private fun PrinterSetupContent(
                 density = uiState.settings.printDensity,
                 smartAutoCrop = uiState.settings.smartAutoCrop,
                 useWidePaperForChrome = uiState.settings.useWidePaperForChrome,
+                printScalePercent = uiState.settings.printScalePercent,
+                compactVerticalSpacing = uiState.settings.compactVerticalSpacing,
                 onPaperWidthChange = onPaperWidthChange,
                 onRenderModeChange = onRenderModeChange,
                 onDensityChange = onDensityChange,
                 onSmartAutoCropChange = onSmartAutoCropChange,
-                onUseWidePaperForChromeChange = onUseWidePaperForChromeChange
+                onUseWidePaperForChromeChange = onUseWidePaperForChromeChange,
+                onPrintScaleChange = onPrintScaleChange,
+                onCompactVerticalSpacingChange = onCompactVerticalSpacingChange
             )
         }
 
@@ -684,11 +695,15 @@ private fun PaperAndRasterCard(
     density: Int,
     smartAutoCrop: Boolean,
     useWidePaperForChrome: Boolean,
+    printScalePercent: Int,
+    compactVerticalSpacing: Boolean,
     onPaperWidthChange: (PaperWidth) -> Unit,
     onRenderModeChange: (RenderMode) -> Unit,
     onDensityChange: (Int) -> Unit,
     onSmartAutoCropChange: (Boolean) -> Unit,
-    onUseWidePaperForChromeChange: (Boolean) -> Unit
+    onUseWidePaperForChromeChange: (Boolean) -> Unit,
+    onPrintScaleChange: (Int) -> Unit,
+    onCompactVerticalSpacingChange: (Boolean) -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -784,6 +799,39 @@ private fun PaperAndRasterCard(
                 valueRange = 0f..100f
             )
 
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Print Size / Scale (Optional)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "$printScalePercent%${if (printScalePercent == 100) " (Full)" else " (Compact)"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = printScalePercent.toFloat(),
+                onValueChange = { value ->
+                    val snapped = ((value / 5f).roundToInt() * 5).coerceIn(60, 100)
+                    onPrintScaleChange(snapped)
+                },
+                valueRange = 60f..100f,
+                steps = 7
+            )
+            Text(
+                text = "Shrinks receipt text & length proportionally while keeping QR codes scannable",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -805,6 +853,18 @@ private fun PaperAndRasterCard(
                 subtitle = "Trims Chrome page margins & trailing blank roll space so right-aligned prices never clip",
                 checked = smartAutoCrop,
                 onCheckedChange = onSmartAutoCropChange
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSwitchRow(
+                icon = Icons.Rounded.Compress,
+                title = "Compact Receipt Spacing (Trim Empty Gaps)",
+                subtitle = "Compresses tall blank gaps between receipt sections (ideal for long Odoo POS receipts) to save paper without distorting text or QR codes.",
+                checked = compactVerticalSpacing,
+                onCheckedChange = onCompactVerticalSpacingChange
             )
         }
     }

@@ -227,6 +227,18 @@ class MainViewModel(
         }
     }
 
+    fun setPrintScalePercent(percent: Int) {
+        viewModelScope.launch {
+            settingsRepository.setPrintScalePercent(percent)
+        }
+    }
+
+    fun setCompactVerticalSpacing(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setCompactVerticalSpacing(enabled)
+        }
+    }
+
     fun setFeedLines(lines: Int) {
         viewModelScope.launch {
             settingsRepository.setFeedLinesAfterPrint(lines)
