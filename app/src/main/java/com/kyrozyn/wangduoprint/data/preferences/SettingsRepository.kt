@@ -53,7 +53,7 @@ class SettingsRepository(private val context: Context) {
                 renderMode = RenderMode.fromName(prefs[Keys.RENDER_MODE]),
                 smartAutoCrop = prefs[Keys.SMART_AUTO_CROP] ?: true,
                 useWidePaperForChrome = prefs[Keys.USE_WIDE_PAPER_FOR_CHROME] ?: true,
-                feedLinesAfterPrint = (prefs[Keys.FEED_LINES] ?: 3).coerceIn(0, 10),
+                feedLinesAfterPrint = (prefs[Keys.FEED_LINES] ?: 4).coerceIn(0, 10),
                 autoCutEnabled = prefs[Keys.AUTO_CUT] ?: false,
                 cashDrawerEnabled = prefs[Keys.CASH_DRAWER] ?: false
             )

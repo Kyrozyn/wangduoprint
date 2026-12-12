@@ -843,7 +843,11 @@ private fun FeedAndPeripheralsCard(
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "ESC d n ($feedLines lines after receipt)",
+                        text = if (feedLines == 0) {
+                            "No extra blank space after receipt"
+                        } else {
+                            "$feedLines lines (~${feedLines * 4}mm blank feed after receipt)"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

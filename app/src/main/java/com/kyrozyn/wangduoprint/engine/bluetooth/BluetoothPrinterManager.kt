@@ -160,7 +160,9 @@ class BluetoothPrinterManager(private val context: Context) {
 
                 // Allow Bluetooth RFCOMM buffer to finish draining to thermal printer before closing socket
                 outputStream.flush()
-                delay(FINAL_DRAIN_DELAY_MS)
+                val drainDelayMs = (MIN_FINAL_DRAIN_DELAY_MS + (payload.size / 35L))
+                    .coerceIn(MIN_FINAL_DRAIN_DELAY_MS, MAX_FINAL_DRAIN_DELAY_MS)
+                delay(drainDelayMs)
                 runCatching { outputStream.close() }
 
                 totalWritten
@@ -265,10 +267,11 @@ class BluetoothPrinterManager(private val context: Context) {
         private const val CONNECT_TIMEOUT_MS = 8_000L
         private const val RETRY_DELAY_MS = 350L
         private const val CHUNK_SIZE_BYTES = 512
-        private const val FLUSH_EVERY_CHUNKS = 4
-        private const val CHUNK_DELAY_MS = 10L
-        private const val COPY_GAP_DELAY_MS = 250L
-        private const val FINAL_DRAIN_DELAY_MS = 450L
+        private const val FLUSH_EVERY_CHUNKS = 2
+        private const val CHUNK_DELAY_MS = 15L
+        private const val COPY_GAP_DELAY_MS = 600L
+        private const val MIN_FINAL_DRAIN_DELAY_MS = 1_200L
+        private const val MAX_FINAL_DRAIN_DELAY_MS = 4_500L
 
         private val PRINTER_NAME_TOKENS = listOf(
             "RPP", "MTP", "MPT", "POS", "PT-", "XP-", "BT-", "PRINTER",

@@ -72,6 +72,23 @@ class EscPosCommandsTest {
     }
 
     @Test
+    fun encodeBlankFeedRaster_generatesAllZeroBandsAtExpectedHeight() {
+        val bands = EscPosCommands.encodeBlankFeedRaster(
+            widthPixels = 384,
+            lines = 3,
+            bandHeight = 64
+        )
+        // 3 lines * 32 dots = 96 rows -> 2 bands (64 rows + 32 rows)
+        assertEquals(2, bands.size)
+        assertEquals(8 + 48 * 64, bands[0].size)
+        assertEquals(64.toByte(), bands[0][6])
+        assertEquals(8 + 48 * 32, bands[1].size)
+        assertEquals(32.toByte(), bands[1][6])
+        assertTrue(bands.all { band -> band.drop(8).all { it == 0.toByte() } })
+        assertTrue(EscPosCommands.encodeBlankFeedRaster(widthPixels = 384, lines = 0).isEmpty())
+    }
+
+    @Test
     fun buildPrintJobPayload_assemblesHeaderRasterFeedCutAndDrawer() {
         val page = MonochromeImage(width = 8, height = 1, pixels = BooleanArray(8) { true })
         val payload = EscPosCommands.buildPrintJobPayload(
@@ -81,12 +98,16 @@ class EscPosCommandsTest {
             cashDrawer = true
         )
 
+        // 3 lines * 32 dots = 96 rows -> 64-row band (8+64) + 32-row band (8+32)
+        val band1 = byteArrayOf(0x1D, 0x76, 0x30, 0x00, 0x01, 0x00, 64, 0x00) + ByteArray(64)
+        val band2 = byteArrayOf(0x1D, 0x76, 0x30, 0x00, 0x01, 0x00, 32, 0x00) + ByteArray(32)
         val expected = byteArrayOf(
             0x1B, 0x40,                         // INIT
             0x1B, 0x61, 0x00,                   // ALIGN_LEFT
-            0x1D, 0x76, 0x30, 0x00,             // GS v 0 0
-            0x01, 0x00, 0x01, 0x00, 0xFF.toByte(), // 1x1 byte raster (0xFF)
-            0x1B, 0x64, 0x03,                   // ESC d 3
+            0x1D, 0x76, 0x30, 0x00,             // Page GS v 0 0
+            0x01, 0x00, 0x01, 0x00, 0xFF.toByte()
+        ) + band1 + band2 + byteArrayOf(
+            0x0A,                               // LF flush
             0x1D, 0x56, 0x42, 0x00,             // GS V 66 0
             0x1B, 0x70, 0x00, 0x19, 0xFA.toByte() // ESC p 0 25 250
         )
@@ -98,6 +119,6 @@ class EscPosCommandsTest {
             autoCut = false,
             cashDrawer = false
         )
-        assertTrue(minimalPayload.size == 2 + 3 + 9)
+        assertEquals(2 + 3 + 9, minimalPayload.size)
     }
 }
