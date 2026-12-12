@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WangDuoPrint</string>
+    <string name="print_service_name">WangDuoPrint</string>
+    <string name="media_58mm_roll">58mm Receipt (Continuous)</string>
+    <string name="media_58mm_long">58mm Long Receipt (1000mm)</string>
+    <string name="media_58mm_297">58mm Receipt (297mm)</string>
+    <string name="media_80mm_roll">80mm Receipt (Continuous)</string>
+    <string name="media_80mm_long">80mm Long Receipt (1000mm)</string>
+    <string name="media_80mm_297">80mm Receipt (297mm)</string>
+    <string name="resolution_203dpi">203 DPI Thermal</string>
+</resources>

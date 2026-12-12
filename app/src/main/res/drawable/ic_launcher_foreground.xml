@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Receipt top feed -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M34,24h40v14h-40z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M39,28h30v3h-30z" />
+    <!-- Printer body -->
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.5"
+        android:pathData="M24,38h60c3.3,0 6,2.7 6,6v18c0,2.2 -1.8,4 -4,4H22c-2.2,0 -4,-1.8 -4,-4V44c0,-3.3 2.7,-6 6,-6z" />
+    <!-- Status LED -->
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M78,46m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <!-- Receipt paper emerging below with serrated edge -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M34,58h40v26l-5,-3 -5,3 -5,-3 -5,3 -5,-3 -5,3 -5,-3 -5,3z" />
+    <!-- Receipt lines -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M39,64h18v2.5h-18zM61,64h8v2.5h-8zM39,70h14v2.5h-14zM59,70h10v2.5h-10zM39,76h30v2.5h-30z" />
+</vector>

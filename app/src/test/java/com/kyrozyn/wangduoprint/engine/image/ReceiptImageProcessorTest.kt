@@ -1,0 +1,162 @@
+package com.kyrozyn.wangduoprint.engine.image
+
+import com.kyrozyn.wangduoprint.domain.model.RenderMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReceiptImageProcessorTest {
+
+    @Test
+    fun autoCrop_wideChromePageWithOffsetReceipt_cropsAndScalesTo384() {
+        val pageW = 1678
+        val pageH = 2374
+        val lum = IntArray(pageW * pageH) { 255 }
+
+        // Draw a simulated narrow 58mm receipt with left text & right-aligned price border
+        fillRect(lum, pageW, left = 120, top = 100, right = 500, bottom = 900, value = 20)
+
+        val result = ReceiptImageProcessor.cropAndScale(
+            image = GrayscaleImage(pageW, pageH, lum),
+            targetWidth = 384,
+            smartAutoCrop = true
+        )
+
+        assertNotNull(result)
+        val page = result!!
+        assertEquals(384, page.scaledWidth)
+        // Cropped width = (500 - 120 + 1) + 4 + 4 = 389
+        assertEquals(389, page.croppedWidth)
+        // Bottom whitespace (y=903..2373) should be completely trimmed
+        assertTrue("Expected scaled height < 900, was ${page.scaledHeight}", page.scaledHeight < 900)
+
+        // Verify right edge of scaled receipt preserves ink (zero clipping)
+        val rightEdgeHasInk = (0 until page.scaledHeight).any { y ->
+            page.image.luminance[y * 384 + 375] < 128
+        }
+        assertTrue("Right edge must contain dark pixels without clipping", rightEdgeHasInk)
+    }
+
+    @Test
+    fun autoCrop_scalesTo576For80mm() {
+        val pageW = 1200
+        val pageH = 1600
+        val lum = IntArray(pageW * pageH) { 255 }
+        fillRect(lum, pageW, left = 100, top = 80, right = 699, bottom = 879, value = 10)
+
+        val result = ReceiptImageProcessor.cropAndScale(
+            image = GrayscaleImage(pageW, pageH, lum),
+            targetWidth = 576,
+            smartAutoCrop = true
+        )
+
+        assertNotNull(result)
+        assertEquals(576, result!!.scaledWidth)
+        assertEquals(576, result.image.width)
+    }
+
+    @Test
+    fun fullWidthMode_preservesHorizontalMarginsAndTrimsBottom() {
+        val pageW = 1000
+        val pageH = 1200
+        val lum = IntArray(pageW * pageH) { 255 }
+        fillRect(lum, pageW, left = 50, top = 40, right = 350, bottom = 240, value = 0)
+
+        val result = ReceiptImageProcessor.cropAndScale(
+            image = GrayscaleImage(pageW, pageH, lum),
+            targetWidth = 384,
+            smartAutoCrop = false
+        )
+
+        assertNotNull(result)
+        val page = result!!
+        assertEquals(1000, page.croppedWidth)
+        assertEquals(243, page.croppedHeight) // 0..242 inclusive
+        assertEquals(384, page.scaledWidth)
+
+        // Content occupied x=50..350 of 1000, so scaled right half (x > 250) stays white
+        val rightSideAllWhite = (0 until page.scaledHeight).all { y ->
+            page.image.luminance[y * 384 + 300] >= 250
+        }
+        assertTrue("Full-width mode should preserve horizontal position", rightSideAllWhite)
+    }
+
+    @Test
+    fun blankPage_returnsNull() {
+        val blank = GrayscaleImage(200, 300, IntArray(200 * 300) { 255 })
+        val result = ReceiptImageProcessor.cropAndScale(blank, targetWidth = 384, smartAutoCrop = true)
+        assertNull(result)
+    }
+
+    @Test
+    fun tinyLoneFooter_doesNotUpscaleAggressively() {
+        val pageW = 1000
+        val pageH = 1200
+        val lum = IntArray(pageW * pageH) { 255 }
+        // Tiny footer "Page 2/2" block: 80px wide x 20px tall
+        fillRect(lum, pageW, left = 460, top = 1120, right = 539, bottom = 1139, value = 0)
+
+        val result = ReceiptImageProcessor.cropAndScale(
+            image = GrayscaleImage(pageW, pageH, lum),
+            targetWidth = 384,
+            smartAutoCrop = true
+        )
+
+        assertNotNull(result)
+        val page = result!!
+        assertEquals(384, page.scaledWidth)
+        // Height with vertical padding (2+2=4 -> 24px) upscaled at most 1.5x = 36px
+        assertTrue("Tiny footer should stay compact, scaledHeight=${page.scaledHeight}", page.scaledHeight <= 40)
+    }
+
+    @Test
+    fun thresholdBinarization_respondsMonotonicallyToDensity() {
+        val midGray = GrayscaleImage(20, 20, IntArray(400) { 140 })
+
+        val lightPrint = ReceiptImageProcessor.binarizeThreshold(midGray, density = 20)
+        val darkPrint = ReceiptImageProcessor.binarizeThreshold(midGray, density = 80)
+
+        val lightBlackCount = lightPrint.pixels.count { it }
+        val darkBlackCount = darkPrint.pixels.count { it }
+
+        assertEquals(0, lightBlackCount)
+        assertEquals(400, darkBlackCount)
+    }
+
+    @Test
+    fun floydSteinbergDithering_preservesPureWhiteAndProducesHalftoneOnMidGray() {
+        val pureWhite = GrayscaleImage(32, 32, IntArray(32 * 32) { 255 })
+        val whiteMono = ReceiptImageProcessor.binarizeFloydSteinberg(pureWhite, density = 100)
+        assertEquals(0, whiteMono.pixels.count { it })
+
+        val midGray = GrayscaleImage(64, 64, IntArray(64 * 64) { 128 })
+        val dithered = ReceiptImageProcessor.processPage(
+            image = midGray,
+            targetWidth = 64,
+            smartAutoCrop = false,
+            renderMode = RenderMode.FLOYD_STEINBERG_DITHER,
+            density = 50
+        )!!
+        val blackRatio = dithered.first.pixels.count { it }.toFloat() / (64 * 64)
+        assertTrue("Expected balanced ~50% halftone, got $blackRatio", blackRatio in 0.42f..0.58f)
+    }
+
+    private fun fillRect(
+        lum: IntArray,
+        stride: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        value: Int
+    ) {
+        for (y in top..bottom) {
+            val rowOff = y * stride
+            for (x in left..right) {
+                lum[rowOff + x] = value
+            }
+        }
+    }
+}
