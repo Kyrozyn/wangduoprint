@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import com.kyrozyn.wangduoprint.domain.model.PairedBluetoothDevice
 import com.kyrozyn.wangduoprint.domain.model.PrinterConnectionState
+import com.kyrozyn.wangduoprint.engine.escpos.EscPosPrintJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -94,6 +95,114 @@ class BluetoothPrinterManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    suspend fun sendPrintJob(
+        macAddress: String,
+        job: EscPosPrintJob,
+        copies: Int = 1,
+        onProgress: (Float) -> Unit = {}
+    ): Int = withContext(Dispatchers.IO) {
+        if (!BluetoothPermissionHelper.hasConnectPermission(context)) {
+            throw SecurityException("Bluetooth Connect permission is required. Open WangDuoPrint to grant it.")
+        }
+        val adapter = bluetoothAdapter
+            ?: throw IllegalStateException("Bluetooth hardware is not available on this device.")
+        if (!adapter.isEnabled) {
+            throw IllegalStateException("Bluetooth is turned off. Please enable Bluetooth and try again.")
+        }
+        val device = try {
+            adapter.getRemoteDevice(macAddress)
+        } catch (e: IllegalArgumentException) {
+            throw IllegalArgumentException("Invalid Bluetooth printer address: $macAddress", e)
+        }
+
+        val safeCopies = copies.coerceAtLeast(1)
+        val totalBytes = job.totalBytes * safeCopies
+
+        connectionMutex.withLock {
+            var socket: BluetoothSocket? = null
+            try {
+                socket = openConnectedSocket(
+                    adapter = adapter,
+                    device = device,
+                    maxAttempts = 3,
+                    timeoutMs = CONNECT_TIMEOUT_MS
+                )
+
+                // Give portable printer UART/MCU time to wake after RFCOMM link establishment
+                delay(POST_CONNECT_WARMUP_MS)
+
+                val outputStream = socket.outputStream
+                var totalWritten = 0
+
+                for (copy in 1..safeCopies) {
+                    coroutineContext.ensureActive()
+
+                    // Phase 1: Flush printer reset & column-zeroing commands and let MCU settle before Band 0
+                    if (job.initCommands.isNotEmpty()) {
+                        outputStream.write(job.initCommands)
+                        outputStream.flush()
+                        totalWritten += job.initCommands.size
+                        if (totalBytes > 0) {
+                            onProgress((totalWritten.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                        }
+                        delay(INIT_SETTLE_DELAY_MS)
+                    }
+
+                    // Phase 2: Stream 24-row raster bands at paced 256-byte chunks with per-band flush
+                    for ((bandIndex, band) in job.rasterBands.withIndex()) {
+                        var offset = 0
+                        while (offset < band.size) {
+                            coroutineContext.ensureActive()
+                            val chunkLen = min(CHUNK_SIZE_BYTES, band.size - offset)
+                            outputStream.write(band, offset, chunkLen)
+                            offset += chunkLen
+                            totalWritten += chunkLen
+
+                            if (totalBytes > 0) {
+                                onProgress((totalWritten.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                            }
+
+                            if (offset < band.size) {
+                                delay(CHUNK_DELAY_MS)
+                            }
+                        }
+                        outputStream.flush()
+                        if (bandIndex < job.rasterBands.lastIndex) {
+                            delay(BAND_DELAY_MS)
+                        }
+                    }
+
+                    // Phase 3: Flush trailer (LF / Auto-Cut / Cash Drawer)
+                    if (job.trailerCommands.isNotEmpty()) {
+                        delay(TRAILER_PRE_DELAY_MS)
+                        outputStream.write(job.trailerCommands)
+                        outputStream.flush()
+                        totalWritten += job.trailerCommands.size
+                        if (totalBytes > 0) {
+                            onProgress((totalWritten.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+
+                    if (copy < safeCopies) {
+                        delay(COPY_GAP_DELAY_MS)
+                    }
+                }
+
+                // Allow Bluetooth RFCOMM buffer to finish draining to thermal printer before closing socket
+                outputStream.flush()
+                val drainDelayMs = (MIN_FINAL_DRAIN_DELAY_MS + (job.totalBytes / 40L))
+                    .coerceIn(MIN_FINAL_DRAIN_DELAY_MS, MAX_FINAL_DRAIN_DELAY_MS)
+                delay(drainDelayMs)
+                runCatching { outputStream.close() }
+
+                totalWritten
+            } finally {
+                runCatching { socket?.close() }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     suspend fun sendEscPosData(
         macAddress: String,
         payload: ByteArray,
@@ -126,6 +235,8 @@ class BluetoothPrinterManager(private val context: Context) {
                     maxAttempts = 3,
                     timeoutMs = CONNECT_TIMEOUT_MS
                 )
+
+                delay(POST_CONNECT_WARMUP_MS)
 
                 val outputStream = socket.outputStream
                 var totalWritten = 0
@@ -160,7 +271,7 @@ class BluetoothPrinterManager(private val context: Context) {
 
                 // Allow Bluetooth RFCOMM buffer to finish draining to thermal printer before closing socket
                 outputStream.flush()
-                val drainDelayMs = (MIN_FINAL_DRAIN_DELAY_MS + (payload.size / 35L))
+                val drainDelayMs = (MIN_FINAL_DRAIN_DELAY_MS + (payload.size / 40L))
                     .coerceIn(MIN_FINAL_DRAIN_DELAY_MS, MAX_FINAL_DRAIN_DELAY_MS)
                 delay(drainDelayMs)
                 runCatching { outputStream.close() }
@@ -266,12 +377,16 @@ class BluetoothPrinterManager(private val context: Context) {
 
         private const val CONNECT_TIMEOUT_MS = 8_000L
         private const val RETRY_DELAY_MS = 350L
-        private const val CHUNK_SIZE_BYTES = 512
+        private const val POST_CONNECT_WARMUP_MS = 80L
+        private const val INIT_SETTLE_DELAY_MS = 120L
+        private const val CHUNK_SIZE_BYTES = 256
         private const val FLUSH_EVERY_CHUNKS = 2
-        private const val CHUNK_DELAY_MS = 15L
+        private const val CHUNK_DELAY_MS = 8L
+        private const val BAND_DELAY_MS = 25L
+        private const val TRAILER_PRE_DELAY_MS = 25L
         private const val COPY_GAP_DELAY_MS = 600L
         private const val MIN_FINAL_DRAIN_DELAY_MS = 1_200L
-        private const val MAX_FINAL_DRAIN_DELAY_MS = 4_500L
+        private const val MAX_FINAL_DRAIN_DELAY_MS = 4_000L
 
         private val PRINTER_NAME_TOKENS = listOf(
             "RPP", "MTP", "MPT", "POS", "PT-", "XP-", "BT-", "PRINTER",

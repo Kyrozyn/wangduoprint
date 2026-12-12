@@ -294,8 +294,8 @@ class MainViewModel(
                     TestReceiptGenerator.generate(settings)
                 }
 
-                val payload = withContext(Dispatchers.Default) {
-                    EscPosCommands.buildPrintJobPayload(
+                val jobPayload = withContext(Dispatchers.Default) {
+                    EscPosCommands.buildPrintJob(
                         pages = listOf(mono),
                         feedLines = settings.feedLinesAfterPrint,
                         autoCut = settings.autoCutEnabled,
@@ -303,9 +303,9 @@ class MainViewModel(
                     )
                 }
 
-                val bytesSent = bluetoothPrinterManager.sendEscPosData(
+                val bytesSent = bluetoothPrinterManager.sendPrintJob(
                     macAddress = address,
-                    payload = payload,
+                    job = jobPayload,
                     copies = 1
                 )
 

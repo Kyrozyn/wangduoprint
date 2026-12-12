@@ -4,6 +4,36 @@ import com.kyrozyn.wangduoprint.engine.image.MonochromeImage
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
 
+data class EscPosPrintJob(
+    val initCommands: ByteArray,
+    val rasterBands: List<ByteArray>,
+    val trailerCommands: ByteArray
+) {
+    val totalBytes: Int
+        get() = initCommands.size + rasterBands.sumOf { it.size } + trailerCommands.size
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EscPosPrintJob) return false
+        if (!initCommands.contentEquals(other.initCommands)) return false
+        if (rasterBands.size != other.rasterBands.size) return false
+        for (i in rasterBands.indices) {
+            if (!rasterBands[i].contentEquals(other.rasterBands[i])) return false
+        }
+        if (!trailerCommands.contentEquals(other.trailerCommands)) return false
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = initCommands.contentHashCode()
+        for (band in rasterBands) {
+            result = 31 * result + band.contentHashCode()
+        }
+        result = 31 * result + trailerCommands.contentHashCode()
+        return result
+    }
+}
+
 object EscPosCommands {
 
     /** ESC @ — Initialize printer */
@@ -11,6 +41,12 @@ object EscPosCommands {
 
     /** ESC a 0 — Left alignment */
     val ALIGN_LEFT = byteArrayOf(0x1B, 0x61, 0x00)
+
+    /** GS L 0 0 — Set left margin to 0 */
+    val LEFT_MARGIN_ZERO = byteArrayOf(0x1D, 0x4C, 0x00, 0x00)
+
+    /** CR — Reset print column position to 0 without advancing paper */
+    val CR = byteArrayOf(0x0D)
 
     /** LF — Line feed / flush printer line buffer */
     val LF = byteArrayOf(0x0A)
@@ -21,7 +57,8 @@ object EscPosCommands {
     /** ESC p 0 25 250 — Cash drawer kick pulse on pin 2 */
     val CASH_DRAWER_KICK = byteArrayOf(0x1B, 0x70, 0x00, 0x19, 0xFA.toByte())
 
-    const val DEFAULT_BAND_HEIGHT = 64
+    /** 24 rows (~1.1 KB on 58mm, ~1.7 KB on 80mm) keeps every band well below portable printer SRAM limits */
+    const val DEFAULT_BAND_HEIGHT = 24
 
     /** ~4.0 mm per feed line at 203 DPI thermal resolution */
     const val DOTS_PER_FEED_LINE = 32
@@ -84,7 +121,7 @@ object EscPosCommands {
     /**
      * Encodes a monochrome image into chunked ESC/POS GS v 0 raster bit-image commands.
      * Each band is at most [bandHeight] rows tall so Bluetooth SPP thermal printer buffers
-     * (such as RPP02N) never overflow on long POS receipts.
+     * (such as RPP02N) never overflow or desync on dense dithered photos or long receipts.
      */
     fun encodeRasterImage(
         image: MonochromeImage,
@@ -139,7 +176,63 @@ object EscPosCommands {
     }
 
     /**
-     * Builds the complete ESC/POS payload for one or more monochrome rasterized pages
+     * Builds a structured ESC/POS job separating initialization commands (to be flushed and
+     * settled before Band 0), 24-row GS v 0 raster bands, and trailer commands (feed/cut/drawer).
+     */
+    fun buildPrintJob(
+        pages: List<MonochromeImage>,
+        feedLines: Int,
+        autoCut: Boolean,
+        cashDrawer: Boolean,
+        bandHeight: Int = DEFAULT_BAND_HEIGHT
+    ): EscPosPrintJob {
+        val initStream = ByteArrayOutputStream(16)
+        initStream.write(INIT)
+        initStream.write(ALIGN_LEFT)
+        initStream.write(LEFT_MARGIN_ZERO)
+        initStream.write(CR)
+
+        val rasterBands = ArrayList<ByteArray>()
+        for (page in pages) {
+            rasterBands.addAll(encodeRasterImage(page, bandHeight = bandHeight))
+        }
+
+        if (feedLines > 0 && pages.isNotEmpty()) {
+            rasterBands.addAll(
+                encodeBlankFeedRaster(
+                    widthPixels = pages.last().width,
+                    lines = feedLines,
+                    bandHeight = bandHeight
+                )
+            )
+        }
+
+        val trailerStream = ByteArrayOutputStream(32)
+        if (feedLines > 0 && pages.isEmpty()) {
+            val feedCmd = feedLines(feedLines)
+            if (feedCmd.isNotEmpty()) {
+                trailerStream.write(feedCmd)
+            }
+        }
+        if (feedLines > 0 || autoCut) {
+            trailerStream.write(LF)
+        }
+        if (autoCut) {
+            trailerStream.write(AUTO_CUT)
+        }
+        if (cashDrawer) {
+            trailerStream.write(CASH_DRAWER_KICK)
+        }
+
+        return EscPosPrintJob(
+            initCommands = initStream.toByteArray(),
+            rasterBands = rasterBands,
+            trailerCommands = trailerStream.toByteArray()
+        )
+    }
+
+    /**
+     * Builds the complete flattened ESC/POS payload for one or more monochrome rasterized pages
      * with zero appended watermarks or signatures.
      */
     fun buildPrintJobPayload(
@@ -149,46 +242,19 @@ object EscPosCommands {
         cashDrawer: Boolean,
         bandHeight: Int = DEFAULT_BAND_HEIGHT
     ): ByteArray {
-        val stream = ByteArrayOutputStream(8192)
-        stream.write(INIT)
-        stream.write(ALIGN_LEFT)
-
-        for (page in pages) {
-            val bands = encodeRasterImage(page, bandHeight = bandHeight)
-            for (band in bands) {
-                stream.write(band)
-            }
+        val job = buildPrintJob(
+            pages = pages,
+            feedLines = feedLines,
+            autoCut = autoCut,
+            cashDrawer = cashDrawer,
+            bandHeight = bandHeight
+        )
+        val stream = ByteArrayOutputStream(job.totalBytes)
+        stream.write(job.initCommands)
+        for (band in job.rasterBands) {
+            stream.write(band)
         }
-
-        if (feedLines > 0) {
-            if (pages.isNotEmpty()) {
-                val blankFeedBands = encodeBlankFeedRaster(
-                    widthPixels = pages.last().width,
-                    lines = feedLines,
-                    bandHeight = bandHeight
-                )
-                for (band in blankFeedBands) {
-                    stream.write(band)
-                }
-            } else {
-                val feedCmd = feedLines(feedLines)
-                if (feedCmd.isNotEmpty()) {
-                    stream.write(feedCmd)
-                }
-            }
-            stream.write(LF)
-        } else if (autoCut) {
-            stream.write(LF)
-        }
-
-        if (autoCut) {
-            stream.write(AUTO_CUT)
-        }
-
-        if (cashDrawer) {
-            stream.write(CASH_DRAWER_KICK)
-        }
-
+        stream.write(job.trailerCommands)
         return stream.toByteArray()
     }
 }

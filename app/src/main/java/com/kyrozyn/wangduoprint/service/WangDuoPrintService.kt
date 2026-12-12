@@ -156,8 +156,8 @@ class WangDuoPrintService : PrintService() {
                     overridePaperWidth = effectivePaperWidth
                 )
 
-                val payload = withContext(Dispatchers.Default) {
-                    EscPosCommands.buildPrintJobPayload(
+                val jobPayload = withContext(Dispatchers.Default) {
+                    EscPosCommands.buildPrintJob(
                         pages = rasterized.pages,
                         feedLines = settings.feedLinesAfterPrint,
                         autoCut = settings.autoCutEnabled,
@@ -170,9 +170,9 @@ class WangDuoPrintService : PrintService() {
                     printJob.setProgress(0.25f)
                 }
 
-                val bytesSent = appContainer.bluetoothPrinterManager.sendEscPosData(
+                val bytesSent = appContainer.bluetoothPrinterManager.sendPrintJob(
                     macAddress = resolvedAddress,
-                    payload = payload,
+                    job = jobPayload,
                     copies = copies,
                     onProgress = { txProgress ->
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
