@@ -120,6 +120,15 @@ object TestReceiptGenerator {
                 bodyPaint,
                 lineHeight
             )
+            y = drawKeyValueRow(
+                canvas,
+                width,
+                y,
+                "ChromeMode",
+                if (settings.useWidePaperForChrome) "Wide A4/A5" else "Native Roll",
+                bodyPaint,
+                lineHeight
+            )
             y = drawKeyValueRow(canvas, width, y, "Date", timestamp, bodyPaint, lineHeight)
 
             y += 6f * scale

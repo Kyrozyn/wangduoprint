@@ -143,6 +143,44 @@ class ReceiptImageProcessorTest {
         assertTrue("Expected balanced ~50% halftone, got $blackRatio", blackRatio in 0.42f..0.58f)
     }
 
+    @Test
+    fun autoCrop_a4At250Dpi_odooReceiptScalesTo58mmAnd80mmWithoutRightClipping() {
+        // A4 at 250 DPI (~2066 x 2924) with centered Odoo POS receipt & right-aligned price column
+        val pageW = 2066
+        val pageH = 2924
+        val lum = IntArray(pageW * pageH) { 255 }
+
+        // Left-side item text and right-aligned prices inside [680..1380, 120..1240]
+        fillRect(lum, pageW, left = 680, top = 120, right = 940, bottom = 1240, value = 15)
+        fillRect(lum, pageW, left = 1290, top = 120, right = 1380, bottom = 1240, value = 15)
+
+        val image = GrayscaleImage(pageW, pageH, lum)
+
+        val result58 = ReceiptImageProcessor.cropAndScale(
+            image = image,
+            targetWidth = 384,
+            smartAutoCrop = true
+        )!!
+        assertEquals(384, result58.scaledWidth)
+        assertEquals(709, result58.croppedWidth) // (1380 - 680 + 1) + 4 + 4
+        assertTrue(result58.scaledHeight < 1000)
+        val rightEdgeInk58 = (0 until result58.scaledHeight).any { y ->
+            (370 until 384).any { x -> result58.image.luminance[y * 384 + x] < 128 }
+        }
+        assertTrue("58mm scaled output must preserve right-aligned prices", rightEdgeInk58)
+
+        val result80 = ReceiptImageProcessor.cropAndScale(
+            image = image,
+            targetWidth = 576,
+            smartAutoCrop = true
+        )!!
+        assertEquals(576, result80.scaledWidth)
+        val rightEdgeInk80 = (0 until result80.scaledHeight).any { y ->
+            (558 until 576).any { x -> result80.image.luminance[y * 576 + x] < 128 }
+        }
+        assertTrue("80mm scaled output must preserve right-aligned prices", rightEdgeInk80)
+    }
+
     private fun fillRect(
         lum: IntArray,
         stride: Int,

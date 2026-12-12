@@ -214,6 +214,19 @@ class MainViewModel(
         }
     }
 
+    fun setUseWidePaperForChrome(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setUseWidePaperForChrome(enabled)
+            showSnackbar(
+                if (enabled) {
+                    "Chrome Anti-Clip ON: Advertising A4/A5 wide paper."
+                } else {
+                    "Chrome Anti-Clip OFF: Advertising native thermal roll sizes."
+                }
+            )
+        }
+    }
+
     fun setFeedLines(lines: Int) {
         viewModelScope.launch {
             settingsRepository.setFeedLinesAfterPrint(lines)

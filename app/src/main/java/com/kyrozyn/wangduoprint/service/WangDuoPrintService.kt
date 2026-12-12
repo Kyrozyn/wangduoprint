@@ -105,7 +105,7 @@ class WangDuoPrintService : PrintService() {
             val logId = UUID.randomUUID().toString()
             val settings = appContainer.settingsRepository.settingsFlow.first()
 
-            val effectivePaperWidth = resolvePaperWidth(selectedMediaId, settings.paperWidth)
+            val effectivePaperWidth = resolvePaperWidth(selectedMediaId, settings)
             val resolvedAddress = resolveTargetAddress(targetPrinterLocalId, settings.selectedPrinterAddress)
             val resolvedName = resolveTargetName(
                 resolvedAddress = resolvedAddress,
@@ -245,11 +245,14 @@ class WangDuoPrintService : PrintService() {
         }
     }
 
-    private fun resolvePaperWidth(mediaId: String?, configuredWidth: PaperWidth): PaperWidth {
+    private fun resolvePaperWidth(mediaId: String?, settings: PrinterSettings): PaperWidth {
+        if (settings.useWidePaperForChrome) {
+            return settings.paperWidth
+        }
         return when {
             mediaId?.startsWith(MEDIA_PREFIX_80MM) == true -> PaperWidth.MM_80
             mediaId?.startsWith(MEDIA_PREFIX_58MM) == true -> PaperWidth.MM_58
-            else -> configuredWidth
+            else -> settings.paperWidth
         }
     }
 
@@ -278,46 +281,66 @@ class WangDuoPrintService : PrintService() {
     }
 
     private inner class WangDuoPrinterDiscoverySession : PrinterDiscoverySession() {
-        private var discoveryJob: Job? = null
+        private var settingsObserverJob: Job? = null
         private val publishedPrinterIds = LinkedHashSet<PrinterId>()
-        private var latestSettings: PrinterSettings = PrinterSettings()
+        private var lastCapabilitiesSignature: Pair<Boolean, PaperWidth>? = null
+        private var isSessionDestroyed: Boolean = false
 
         override fun onStartPrinterDiscovery(priorityList: MutableList<PrinterId>) {
-            discoveryJob?.cancel()
-            discoveryJob = serviceScope.launch {
-                appContainer.settingsRepository.settingsFlow.collect { settings ->
-                    latestSettings = settings
-                    publishPrinters(settings)
-                }
-            }
+            ensureSettingsObserver()
         }
 
-        override fun onStopPrinterDiscovery() {
-            discoveryJob?.cancel()
-            discoveryJob = null
-        }
+        override fun onStopPrinterDiscovery() = Unit
 
         override fun onValidatePrinters(printerIds: MutableList<PrinterId>) {
-            publishPrinters(latestSettings)
+            ensureSettingsObserver()
+            refreshOnce()
         }
 
         override fun onStartPrinterStateTracking(printerId: PrinterId) {
-            publishPrinters(latestSettings)
+            ensureSettingsObserver()
+            refreshOnce()
         }
 
         override fun onStopPrinterStateTracking(printerId: PrinterId) = Unit
 
         override fun onDestroy() {
-            discoveryJob?.cancel()
-            discoveryJob = null
+            isSessionDestroyed = true
+            settingsObserverJob?.cancel()
+            settingsObserverJob = null
+        }
+
+        private fun ensureSettingsObserver() {
+            if (isSessionDestroyed) return
+            if (settingsObserverJob?.isActive == true) return
+            settingsObserverJob = serviceScope.launch {
+                appContainer.settingsRepository.settingsFlow.collect { settings ->
+                    if (!isSessionDestroyed) {
+                        publishPrinters(settings)
+                    }
+                }
+            }
+        }
+
+        private fun refreshOnce() {
+            if (isSessionDestroyed) return
+            serviceScope.launch {
+                val settings = appContainer.settingsRepository.settingsFlow.first()
+                if (!isSessionDestroyed) {
+                    publishPrinters(settings)
+                }
+            }
         }
 
         private fun publishPrinters(settings: PrinterSettings) {
+            if (isSessionDestroyed) return
+
             val btManager = appContainer.bluetoothPrinterManager
             val hasPermission = BluetoothPermissionHelper.hasConnectPermission(this@WangDuoPrintService)
             val btEnabled = btManager.isBluetoothEnabled()
             val printers = mutableListOf<PrinterInfo>()
             val addedAddresses = HashSet<String>()
+            val modeLabel = if (settings.useWidePaperForChrome) "Chrome Anti-Clip" else "Native Roll"
 
             // 1. User's configured primary Bluetooth printer
             val selectedAddress = settings.selectedPrinterAddress
@@ -330,13 +353,13 @@ class WangDuoPrintService : PrintService() {
                     !btEnabled -> PrinterInfo.STATUS_UNAVAILABLE to
                         "Turn on Bluetooth to print"
                     else -> PrinterInfo.STATUS_IDLE to
-                        "${settings.paperWidth.label} Thermal • $selectedAddress"
+                        "${settings.paperWidth.label} ($modeLabel) • $selectedAddress"
                 }
 
                 printers.add(
                     PrinterInfo.Builder(printerId, name, status)
                         .setDescription(description)
-                        .setCapabilities(buildCapabilities(printerId, settings.paperWidth))
+                        .setCapabilities(buildCapabilities(printerId, settings))
                         .build()
                 )
                 addedAddresses.add(selectedAddress.uppercase())
@@ -350,14 +373,14 @@ class WangDuoPrintService : PrintService() {
                     val printerId = generatePrinterId(device.address)
                     val status = if (btEnabled) PrinterInfo.STATUS_IDLE else PrinterInfo.STATUS_UNAVAILABLE
                     val description = if (btEnabled) {
-                        "${settings.paperWidth.label} • Paired (${device.address})"
+                        "${settings.paperWidth.label} ($modeLabel) • Paired (${device.address})"
                     } else {
                         "Turn on Bluetooth to print"
                     }
                     printers.add(
                         PrinterInfo.Builder(printerId, device.name, status)
                             .setDescription(description)
-                            .setCapabilities(buildCapabilities(printerId, settings.paperWidth))
+                            .setCapabilities(buildCapabilities(printerId, settings))
                             .build()
                     )
                     addedAddresses.add(device.address.uppercase())
@@ -375,63 +398,36 @@ class WangDuoPrintService : PrintService() {
                 printers.add(
                     PrinterInfo.Builder(fallbackId, "WangDuoPrint (Select Printer)", PrinterInfo.STATUS_UNAVAILABLE)
                         .setDescription(description)
-                        .setCapabilities(buildCapabilities(fallbackId, settings.paperWidth))
+                        .setCapabilities(buildCapabilities(fallbackId, settings))
                         .build()
                 )
             }
 
-            val newIds = printers.map { it.id }.toSet()
-            val toRemove = publishedPrinterIds.filterNot { it in newIds }
-            if (toRemove.isNotEmpty()) {
-                removePrinters(toRemove)
+            val signature = settings.useWidePaperForChrome to settings.paperWidth
+            val capabilitiesChanged = lastCapabilitiesSignature != null && lastCapabilitiesSignature != signature
+            lastCapabilitiesSignature = signature
+
+            if (capabilitiesChanged && publishedPrinterIds.isNotEmpty()) {
+                // Force Android Print Spooler to drop stale cached MediaSize defaults cleanly
+                removePrinters(publishedPrinterIds.toList())
+                publishedPrinterIds.clear()
+            } else {
+                val newIds = printers.map { it.id }.toSet()
+                val toRemove = publishedPrinterIds.filterNot { it in newIds }
+                if (toRemove.isNotEmpty()) {
+                    removePrinters(toRemove)
+                }
             }
+
             addPrinters(printers)
             publishedPrinterIds.clear()
-            publishedPrinterIds.addAll(newIds)
+            publishedPrinterIds.addAll(printers.map { it.id })
         }
 
         private fun buildCapabilities(
             printerId: PrinterId,
-            defaultWidth: PaperWidth
+            settings: PrinterSettings
         ): PrinterCapabilitiesInfo {
-            val media58Roll = PrintAttributes.MediaSize(
-                "${MEDIA_PREFIX_58MM}_ROLL",
-                getString(R.string.media_58mm_roll),
-                PaperWidth.MM_58.mediaWidthMils,
-                19685 // 500mm continuous roll target
-            )
-            val media58Long = PrintAttributes.MediaSize(
-                "${MEDIA_PREFIX_58MM}_LONG",
-                getString(R.string.media_58mm_long),
-                PaperWidth.MM_58.mediaWidthMils,
-                39370 // 1000mm
-            )
-            val media58Short = PrintAttributes.MediaSize(
-                "${MEDIA_PREFIX_58MM}_297",
-                getString(R.string.media_58mm_297),
-                PaperWidth.MM_58.mediaWidthMils,
-                11693 // 297mm
-            )
-
-            val media80Roll = PrintAttributes.MediaSize(
-                "${MEDIA_PREFIX_80MM}_ROLL",
-                getString(R.string.media_80mm_roll),
-                PaperWidth.MM_80.mediaWidthMils,
-                19685 // 500mm continuous roll target
-            )
-            val media80Long = PrintAttributes.MediaSize(
-                "${MEDIA_PREFIX_80MM}_LONG",
-                getString(R.string.media_80mm_long),
-                PaperWidth.MM_80.mediaWidthMils,
-                39370 // 1000mm
-            )
-            val media80Short = PrintAttributes.MediaSize(
-                "${MEDIA_PREFIX_80MM}_297",
-                getString(R.string.media_80mm_297),
-                PaperWidth.MM_80.mediaWidthMils,
-                11693 // 297mm
-            )
-
             val resolution203 = PrintAttributes.Resolution(
                 "THERMAL_203DPI",
                 getString(R.string.resolution_203dpi),
@@ -439,13 +435,7 @@ class WangDuoPrintService : PrintService() {
                 203
             )
 
-            return PrinterCapabilitiesInfo.Builder(printerId)
-                .addMediaSize(media58Roll, defaultWidth == PaperWidth.MM_58)
-                .addMediaSize(media58Long, false)
-                .addMediaSize(media58Short, false)
-                .addMediaSize(media80Roll, defaultWidth == PaperWidth.MM_80)
-                .addMediaSize(media80Long, false)
-                .addMediaSize(media80Short, false)
+            val builder = PrinterCapabilitiesInfo.Builder(printerId)
                 .addResolution(resolution203, true)
                 .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                 .setColorModes(
@@ -456,7 +446,62 @@ class WangDuoPrintService : PrintService() {
                     PrintAttributes.DUPLEX_MODE_NONE,
                     PrintAttributes.DUPLEX_MODE_NONE
                 )
-                .build()
+
+            if (settings.useWidePaperForChrome) {
+                builder
+                    .addMediaSize(PrintAttributes.MediaSize.ISO_A4, true)
+                    .addMediaSize(PrintAttributes.MediaSize.ISO_A5, false)
+                    .addMediaSize(PrintAttributes.MediaSize.NA_LETTER, false)
+            } else {
+                val defaultWidth = settings.paperWidth
+                val media58Roll = PrintAttributes.MediaSize(
+                    "${MEDIA_PREFIX_58MM}_ROLL",
+                    getString(R.string.media_58mm_roll),
+                    PaperWidth.MM_58.mediaWidthMils,
+                    19685 // 500mm continuous roll target
+                )
+                val media58Long = PrintAttributes.MediaSize(
+                    "${MEDIA_PREFIX_58MM}_LONG",
+                    getString(R.string.media_58mm_long),
+                    PaperWidth.MM_58.mediaWidthMils,
+                    39370 // 1000mm
+                )
+                val media58Short = PrintAttributes.MediaSize(
+                    "${MEDIA_PREFIX_58MM}_297",
+                    getString(R.string.media_58mm_297),
+                    PaperWidth.MM_58.mediaWidthMils,
+                    11693 // 297mm
+                )
+
+                val media80Roll = PrintAttributes.MediaSize(
+                    "${MEDIA_PREFIX_80MM}_ROLL",
+                    getString(R.string.media_80mm_roll),
+                    PaperWidth.MM_80.mediaWidthMils,
+                    19685 // 500mm continuous roll target
+                )
+                val media80Long = PrintAttributes.MediaSize(
+                    "${MEDIA_PREFIX_80MM}_LONG",
+                    getString(R.string.media_80mm_long),
+                    PaperWidth.MM_80.mediaWidthMils,
+                    39370 // 1000mm
+                )
+                val media80Short = PrintAttributes.MediaSize(
+                    "${MEDIA_PREFIX_80MM}_297",
+                    getString(R.string.media_80mm_297),
+                    PaperWidth.MM_80.mediaWidthMils,
+                    11693 // 297mm
+                )
+
+                builder
+                    .addMediaSize(media58Roll, defaultWidth == PaperWidth.MM_58)
+                    .addMediaSize(media58Long, false)
+                    .addMediaSize(media58Short, false)
+                    .addMediaSize(media80Roll, defaultWidth == PaperWidth.MM_80)
+                    .addMediaSize(media80Long, false)
+                    .addMediaSize(media80Short, false)
+            }
+
+            return builder.build()
         }
     }
 

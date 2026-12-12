@@ -30,6 +30,7 @@ class SettingsRepository(private val context: Context) {
         val PRINT_DENSITY = intPreferencesKey("print_density")
         val RENDER_MODE = stringPreferencesKey("render_mode")
         val SMART_AUTO_CROP = booleanPreferencesKey("smart_auto_crop")
+        val USE_WIDE_PAPER_FOR_CHROME = booleanPreferencesKey("use_wide_paper_for_chrome")
         val FEED_LINES = intPreferencesKey("feed_lines_after_print")
         val AUTO_CUT = booleanPreferencesKey("auto_cut_enabled")
         val CASH_DRAWER = booleanPreferencesKey("cash_drawer_enabled")
@@ -51,6 +52,7 @@ class SettingsRepository(private val context: Context) {
                 printDensity = (prefs[Keys.PRINT_DENSITY] ?: 55).coerceIn(0, 100),
                 renderMode = RenderMode.fromName(prefs[Keys.RENDER_MODE]),
                 smartAutoCrop = prefs[Keys.SMART_AUTO_CROP] ?: true,
+                useWidePaperForChrome = prefs[Keys.USE_WIDE_PAPER_FOR_CHROME] ?: true,
                 feedLinesAfterPrint = (prefs[Keys.FEED_LINES] ?: 3).coerceIn(0, 10),
                 autoCutEnabled = prefs[Keys.AUTO_CUT] ?: false,
                 cashDrawerEnabled = prefs[Keys.CASH_DRAWER] ?: false
@@ -92,6 +94,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setSmartAutoCrop(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SMART_AUTO_CROP] = enabled
+        }
+    }
+
+    suspend fun setUseWidePaperForChrome(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.USE_WIDE_PAPER_FOR_CHROME] = enabled
         }
     }
 

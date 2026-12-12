@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Print
@@ -121,6 +122,7 @@ fun MainScreen(
     onRenderModeChange: (RenderMode) -> Unit,
     onDensityChange: (Int) -> Unit,
     onSmartAutoCropChange: (Boolean) -> Unit,
+    onUseWidePaperForChromeChange: (Boolean) -> Unit,
     onFeedLinesChange: (Int) -> Unit,
     onAutoCutChange: (Boolean) -> Unit,
     onCashDrawerChange: (Boolean) -> Unit,
@@ -236,6 +238,7 @@ fun MainScreen(
                 onRenderModeChange = onRenderModeChange,
                 onDensityChange = onDensityChange,
                 onSmartAutoCropChange = onSmartAutoCropChange,
+                onUseWidePaperForChromeChange = onUseWidePaperForChromeChange,
                 onFeedLinesChange = onFeedLinesChange,
                 onAutoCutChange = onAutoCutChange,
                 onCashDrawerChange = onCashDrawerChange,
@@ -325,6 +328,7 @@ private fun PrinterSetupContent(
     onRenderModeChange: (RenderMode) -> Unit,
     onDensityChange: (Int) -> Unit,
     onSmartAutoCropChange: (Boolean) -> Unit,
+    onUseWidePaperForChromeChange: (Boolean) -> Unit,
     onFeedLinesChange: (Int) -> Unit,
     onAutoCutChange: (Boolean) -> Unit,
     onCashDrawerChange: (Boolean) -> Unit,
@@ -375,10 +379,12 @@ private fun PrinterSetupContent(
                 renderMode = uiState.settings.renderMode,
                 density = uiState.settings.printDensity,
                 smartAutoCrop = uiState.settings.smartAutoCrop,
+                useWidePaperForChrome = uiState.settings.useWidePaperForChrome,
                 onPaperWidthChange = onPaperWidthChange,
                 onRenderModeChange = onRenderModeChange,
                 onDensityChange = onDensityChange,
-                onSmartAutoCropChange = onSmartAutoCropChange
+                onSmartAutoCropChange = onSmartAutoCropChange,
+                onUseWidePaperForChromeChange = onUseWidePaperForChromeChange
             )
         }
 
@@ -677,10 +683,12 @@ private fun PaperAndRasterCard(
     renderMode: RenderMode,
     density: Int,
     smartAutoCrop: Boolean,
+    useWidePaperForChrome: Boolean,
     onPaperWidthChange: (PaperWidth) -> Unit,
     onRenderModeChange: (RenderMode) -> Unit,
     onDensityChange: (Int) -> Unit,
-    onSmartAutoCropChange: (Boolean) -> Unit
+    onSmartAutoCropChange: (Boolean) -> Unit,
+    onUseWidePaperForChromeChange: (Boolean) -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -704,7 +712,7 @@ private fun PaperAndRasterCard(
 
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = "Paper Width (203 DPI)",
+                text = "Physical Printer Width (203 DPI)",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -777,7 +785,19 @@ private fun PaperAndRasterCard(
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSwitchRow(
+                icon = Icons.Rounded.Language,
+                title = "Web / Chrome Anti-Clip Mode (Standard Paper)",
+                subtitle = "Reports A4/A5 paper to Chrome so wide HTML receipts (like Odoo POS) don't clip on the right, then auto-crops to fit your thermal paper.",
+                checked = useWidePaperForChrome,
+                onCheckedChange = onUseWidePaperForChromeChange
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            Spacer(modifier = Modifier.height(12.dp))
 
             SettingSwitchRow(
                 icon = Icons.Rounded.Crop,

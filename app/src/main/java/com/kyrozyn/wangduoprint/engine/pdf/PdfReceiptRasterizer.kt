@@ -70,8 +70,8 @@ class PdfReceiptRasterizer(private val context: Context) {
                             val pdfWidthPts = page.width.coerceAtLeast(1)
                             val pdfHeightPts = page.height.coerceAtLeast(1)
 
-                            // Render at least 203 DPI thermal resolution, or high enough to exceed target dots
-                            val dpiScale = max(203f / 72f, targetDots.toFloat() / pdfWidthPts.toFloat())
+                            // Render at 250 DPI (within 200-300 DPI) or high enough to exceed target dots
+                            val dpiScale = max(RENDER_TARGET_DPI / 72f, targetDots.toFloat() / pdfWidthPts.toFloat())
                             var renderW = (pdfWidthPts * dpiScale).roundToInt().coerceAtLeast(1)
                             var renderH = (pdfHeightPts * dpiScale).roundToInt().coerceAtLeast(1)
 
@@ -128,6 +128,7 @@ class PdfReceiptRasterizer(private val context: Context) {
 
                     val summary = buildString {
                         append("${effectivePaper.label}(${targetDots}px)")
+                        append(" | ${if (settings.useWidePaperForChrome) "WidePaper" else "NativeRoll"}")
                         append(" | ${if (settings.smartAutoCrop) "AutoCrop" else "FullWidth"}")
                         append(" | ${settings.renderMode.name}")
                         append(" | Density=${settings.printDensity}%")
@@ -148,6 +149,7 @@ class PdfReceiptRasterizer(private val context: Context) {
     }
 
     companion object {
+        private const val RENDER_TARGET_DPI = 250f
         private const val MAX_BITMAP_SIDE = 8192
         private const val MAX_BITMAP_PIXELS = 12_000_000.0
     }
