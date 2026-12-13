@@ -22,6 +22,7 @@ data class PrintJobLog(
     val timestampMillis: Long,
     val documentName: String,
     val source: PrintSource,
+    val connectionType: PrinterConnectionType = PrinterConnectionType.BLUETOOTH,
     val printerName: String,
     val printerAddress: String?,
     val paperWidthMm: Int,

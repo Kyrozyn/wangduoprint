@@ -20,7 +20,10 @@ import java.util.Locale
 
 object TestReceiptGenerator {
 
-    fun generate(settings: PrinterSettings): Pair<MonochromeImage, String> {
+    fun generate(
+        settings: PrinterSettings,
+        connectionLabel: String? = null
+    ): Pair<MonochromeImage, String> {
         val paper = settings.paperWidth
         val width = paper.dotsWidth
         val isWide = paper == PaperWidth.MM_80
@@ -28,7 +31,7 @@ object TestReceiptGenerator {
 
         val qrSize = if (isWide) 200 else 160
         val lineHeight = (26f * scale)
-        val estimatedHeight = (980f * scale).toInt() + qrSize
+        val estimatedHeight = (1020f * scale).toInt() + qrSize
 
         val bitmap = Bitmap.createBitmap(width, estimatedHeight, Bitmap.Config.ARGB_8888)
         val finalHeight: Int
@@ -100,6 +103,9 @@ object TestReceiptGenerator {
             val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             val printerLabel = settings.selectedPrinterName ?: "Unassigned"
             y = drawKeyValueRow(canvas, width, y, "Printer", printerLabel, bodyPaint, lineHeight)
+            if (!connectionLabel.isNullOrBlank()) {
+                y = drawKeyValueRow(canvas, width, y, "Link", connectionLabel, bodyPaint, lineHeight)
+            }
             y = drawKeyValueRow(canvas, width, y, "Width", "${paper.label} (${width} dots)", bodyPaint, lineHeight)
             y = drawKeyValueRow(
                 canvas,

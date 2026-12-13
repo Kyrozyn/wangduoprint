@@ -1,5 +1,8 @@
 package com.kyrozyn.wangduoprint.domain.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class RenderMode(val title: String, val subtitle: String) {
     HIGH_CONTRAST_TEXT(
         title = "High-Contrast Text",

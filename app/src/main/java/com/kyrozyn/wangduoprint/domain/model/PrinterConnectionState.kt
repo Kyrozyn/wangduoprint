@@ -7,5 +7,6 @@ enum class PrinterConnectionState {
     CHECKING,
     CONNECTED,
     READY_PAIRED,
+    READY_CONFIGURED,
     OFFLINE
 }

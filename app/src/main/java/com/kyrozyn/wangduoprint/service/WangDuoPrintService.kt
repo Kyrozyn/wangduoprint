@@ -1,6 +1,5 @@
 package com.kyrozyn.wangduoprint.service
 
-import android.bluetooth.BluetoothAdapter
 import android.os.Build
 import android.print.PrintAttributes
 import android.print.PrintJobId
@@ -16,7 +15,9 @@ import com.kyrozyn.wangduoprint.domain.model.PaperWidth
 import com.kyrozyn.wangduoprint.domain.model.PrintJobLog
 import com.kyrozyn.wangduoprint.domain.model.PrintJobStatus
 import com.kyrozyn.wangduoprint.domain.model.PrintSource
+import com.kyrozyn.wangduoprint.domain.model.PrinterConnectionType
 import com.kyrozyn.wangduoprint.domain.model.PrinterSettings
+import com.kyrozyn.wangduoprint.domain.model.SavedPrinter
 import com.kyrozyn.wangduoprint.engine.bluetooth.BluetoothPermissionHelper
 import com.kyrozyn.wangduoprint.engine.escpos.EscPosCommands
 import kotlinx.coroutines.CancellationException
@@ -75,16 +76,19 @@ class WangDuoPrintService : PrintService() {
                 printJob.fail("No PDF document data was provided by the printing app.")
             }
             serviceScope.launch {
-                val settings = appContainer.settingsRepository.settingsFlow.first()
+                appContainer.settingsRepository.migrateLegacyIfNeeded()
+                val printers = appContainer.settingsRepository.printersFlow.first()
+                val targetPrinter = resolveTargetPrinter(targetPrinterLocalId, printers)
                 appContainer.printHistoryRepository.recordJobStart(
                     PrintJobLog(
                         id = UUID.randomUUID().toString(),
                         timestampMillis = System.currentTimeMillis(),
                         documentName = jobLabel,
                         source = PrintSource.SYSTEM_PRINT_SERVICE,
-                        printerName = settings.selectedPrinterName ?: "Unconfigured",
-                        printerAddress = settings.selectedPrinterAddress,
-                        paperWidthMm = settings.paperWidth.widthMm,
+                        connectionType = targetPrinter?.connectionType ?: PrinterConnectionType.BLUETOOTH,
+                        printerName = targetPrinter?.name ?: "Unconfigured",
+                        printerAddress = targetPrinter?.endpointLabel?.ifBlank { null },
+                        paperWidthMm = (targetPrinter?.paperWidth ?: PaperWidth.MM_58).widthMm,
                         pageCount = 0,
                         bytesSent = 0,
                         durationMs = 0L,
@@ -103,15 +107,39 @@ class WangDuoPrintService : PrintService() {
         val job = serviceScope.launch {
             val startTime = System.currentTimeMillis()
             val logId = UUID.randomUUID().toString()
-            val settings = appContainer.settingsRepository.settingsFlow.first()
+            appContainer.settingsRepository.migrateLegacyIfNeeded()
+            val printers = appContainer.settingsRepository.printersFlow.first()
+            val targetPrinter = resolveTargetPrinter(targetPrinterLocalId, printers)
 
+            if (targetPrinter == null) {
+                runCatching { docPfd.close() }
+                val err = "Selected printer is not configured in WangDuoPrint. Open WangDuoPrint to add or re-select a printer."
+                appContainer.printHistoryRepository.recordJobStart(
+                    PrintJobLog(
+                        id = logId,
+                        timestampMillis = startTime,
+                        documentName = jobLabel,
+                        source = PrintSource.SYSTEM_PRINT_SERVICE,
+                        connectionType = PrinterConnectionType.BLUETOOTH,
+                        printerName = "Unconfigured",
+                        printerAddress = targetPrinterLocalId?.takeUnless { it == UNCONFIGURED_PRINTER_ID },
+                        paperWidthMm = PaperWidth.MM_58.widthMm,
+                        pageCount = 0,
+                        bytesSent = 0,
+                        durationMs = System.currentTimeMillis() - startTime,
+                        status = PrintJobStatus.FAILED,
+                        errorMessage = err
+                    )
+                )
+                if (!printJob.isFailed && !printJob.isCompleted && !printJob.isCancelled) {
+                    printJob.fail(err)
+                }
+                activeJobs.remove(jobId)
+                return@launch
+            }
+
+            val settings = targetPrinter.toPrinterSettings()
             val effectivePaperWidth = resolvePaperWidth(selectedMediaId, settings)
-            val resolvedAddress = resolveTargetAddress(targetPrinterLocalId, settings.selectedPrinterAddress)
-            val resolvedName = resolveTargetName(
-                resolvedAddress = resolvedAddress,
-                configuredAddress = settings.selectedPrinterAddress,
-                configuredName = settings.selectedPrinterName
-            )
 
             appContainer.printHistoryRepository.recordJobStart(
                 PrintJobLog(
@@ -119,8 +147,9 @@ class WangDuoPrintService : PrintService() {
                     timestampMillis = startTime,
                     documentName = jobLabel,
                     source = PrintSource.SYSTEM_PRINT_SERVICE,
-                    printerName = resolvedName,
-                    printerAddress = resolvedAddress,
+                    connectionType = targetPrinter.connectionType,
+                    printerName = targetPrinter.name,
+                    printerAddress = targetPrinter.endpointLabel.ifBlank { null },
                     paperWidthMm = effectivePaperWidth.widthMm,
                     pageCount = 0,
                     bytesSent = 0,
@@ -128,21 +157,6 @@ class WangDuoPrintService : PrintService() {
                     status = PrintJobStatus.PRINTING
                 )
             )
-
-            if (resolvedAddress.isNullOrBlank()) {
-                runCatching { docPfd.close() }
-                val err = "No Bluetooth thermal printer selected. Open WangDuoPrint to pick your printer."
-                if (!printJob.isFailed && !printJob.isCompleted && !printJob.isCancelled) {
-                    printJob.fail(err)
-                }
-                appContainer.printHistoryRepository.updateJobResult(
-                    id = logId,
-                    status = PrintJobStatus.FAILED,
-                    durationMs = System.currentTimeMillis() - startTime,
-                    errorMessage = err
-                )
-                return@launch
-            }
 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -166,12 +180,12 @@ class WangDuoPrintService : PrintService() {
                 }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    printJob.setStatus("Printing to $resolvedName...")
+                    printJob.setStatus("Printing to ${targetPrinter.name}...")
                     printJob.setProgress(0.25f)
                 }
 
-                val bytesSent = appContainer.bluetoothPrinterManager.sendPrintJob(
-                    macAddress = resolvedAddress,
+                val bytesSent = appContainer.printerTransportManager.sendPrintJob(
+                    printer = targetPrinter,
                     job = jobPayload,
                     copies = copies,
                     onProgress = { txProgress ->
@@ -190,7 +204,7 @@ class WangDuoPrintService : PrintService() {
                     printJob.complete()
                 }
 
-                val debugInfo = "${rasterized.debugSummary} | copies=$copies | ${bytesSent}B"
+                val debugInfo = "${rasterized.debugSummary} | ${targetPrinter.connectionType.name} | copies=$copies | ${bytesSent}B"
                 appContainer.printHistoryRepository.updateJobResult(
                     id = logId,
                     status = PrintJobStatus.SUCCESS,
@@ -245,6 +259,23 @@ class WangDuoPrintService : PrintService() {
         }
     }
 
+    private fun resolveTargetPrinter(
+        localId: String?,
+        printers: List<SavedPrinter>
+    ): SavedPrinter? {
+        if (!localId.isNullOrBlank() && localId != UNCONFIGURED_PRINTER_ID) {
+            printers.firstOrNull { it.id == localId }?.let { return it }
+            printers.firstOrNull {
+                it.connectionType == PrinterConnectionType.BLUETOOTH &&
+                    it.bluetoothAddress.equals(localId, ignoreCase = true)
+            }?.let { return it }
+        }
+        if (localId.isNullOrBlank() && printers.size == 1) {
+            return printers.first()
+        }
+        return null
+    }
+
     private fun resolvePaperWidth(mediaId: String?, settings: PrinterSettings): PaperWidth {
         if (settings.useWidePaperForChrome) {
             return settings.paperWidth
@@ -256,49 +287,25 @@ class WangDuoPrintService : PrintService() {
         }
     }
 
-    private fun resolveTargetAddress(localId: String?, configuredAddress: String?): String? {
-        if (!localId.isNullOrBlank() &&
-            localId != UNCONFIGURED_PRINTER_ID &&
-            BluetoothAdapter.checkBluetoothAddress(localId)
-        ) {
-            return localId
-        }
-        return configuredAddress
-    }
-
-    private fun resolveTargetName(
-        resolvedAddress: String?,
-        configuredAddress: String?,
-        configuredName: String?
-    ): String {
-        if (resolvedAddress == null) return "Unconfigured"
-        if (resolvedAddress.equals(configuredAddress, ignoreCase = true) && !configuredName.isNullOrBlank()) {
-            return configuredName
-        }
-        val paired = appContainer.bluetoothPrinterManager.getPairedDevices()
-            .firstOrNull { it.address.equals(resolvedAddress, ignoreCase = true) }
-        return paired?.name ?: configuredName ?: resolvedAddress
-    }
-
     private inner class WangDuoPrinterDiscoverySession : PrinterDiscoverySession() {
-        private var settingsObserverJob: Job? = null
+        private var printersObserverJob: Job? = null
         private val publishedPrinterIds = LinkedHashSet<PrinterId>()
-        private var lastCapabilitiesSignature: Pair<Boolean, PaperWidth>? = null
+        private val lastPrinterSignatures = LinkedHashMap<PrinterId, Triple<String, Boolean, PaperWidth>>()
         private var isSessionDestroyed: Boolean = false
 
         override fun onStartPrinterDiscovery(priorityList: MutableList<PrinterId>) {
-            ensureSettingsObserver()
+            ensurePrintersObserver()
         }
 
         override fun onStopPrinterDiscovery() = Unit
 
         override fun onValidatePrinters(printerIds: MutableList<PrinterId>) {
-            ensureSettingsObserver()
+            ensurePrintersObserver()
             refreshOnce()
         }
 
         override fun onStartPrinterStateTracking(printerId: PrinterId) {
-            ensureSettingsObserver()
+            ensurePrintersObserver()
             refreshOnce()
         }
 
@@ -306,17 +313,18 @@ class WangDuoPrintService : PrintService() {
 
         override fun onDestroy() {
             isSessionDestroyed = true
-            settingsObserverJob?.cancel()
-            settingsObserverJob = null
+            printersObserverJob?.cancel()
+            printersObserverJob = null
         }
 
-        private fun ensureSettingsObserver() {
+        private fun ensurePrintersObserver() {
             if (isSessionDestroyed) return
-            if (settingsObserverJob?.isActive == true) return
-            settingsObserverJob = serviceScope.launch {
-                appContainer.settingsRepository.settingsFlow.collect { settings ->
+            if (printersObserverJob?.isActive == true) return
+            printersObserverJob = serviceScope.launch {
+                appContainer.settingsRepository.migrateLegacyIfNeeded()
+                appContainer.settingsRepository.printersFlow.collect { savedPrinters ->
                     if (!isSessionDestroyed) {
-                        publishPrinters(settings)
+                        publishPrinters(savedPrinters)
                     }
                 }
             }
@@ -325,103 +333,103 @@ class WangDuoPrintService : PrintService() {
         private fun refreshOnce() {
             if (isSessionDestroyed) return
             serviceScope.launch {
-                val settings = appContainer.settingsRepository.settingsFlow.first()
+                appContainer.settingsRepository.migrateLegacyIfNeeded()
+                val savedPrinters = appContainer.settingsRepository.printersFlow.first()
                 if (!isSessionDestroyed) {
-                    publishPrinters(settings)
+                    publishPrinters(savedPrinters)
                 }
             }
         }
 
-        private fun publishPrinters(settings: PrinterSettings) {
+        private fun publishPrinters(savedPrinters: List<SavedPrinter>) {
             if (isSessionDestroyed) return
 
             val btManager = appContainer.bluetoothPrinterManager
-            val hasPermission = BluetoothPermissionHelper.hasConnectPermission(this@WangDuoPrintService)
+            val hasBtPermission = BluetoothPermissionHelper.hasConnectPermission(this@WangDuoPrintService)
             val btEnabled = btManager.isBluetoothEnabled()
-            val printers = mutableListOf<PrinterInfo>()
-            val addedAddresses = HashSet<String>()
-            val modeLabel = if (settings.useWidePaperForChrome) "Chrome Anti-Clip" else "Native Roll"
 
-            // 1. User's configured primary Bluetooth printer
-            val selectedAddress = settings.selectedPrinterAddress
-            if (!selectedAddress.isNullOrBlank()) {
-                val printerId = generatePrinterId(selectedAddress)
-                val name = settings.selectedPrinterName ?: "WangDuoPrint Printer"
-                val (status, description) = when {
-                    !hasPermission -> PrinterInfo.STATUS_UNAVAILABLE to
-                        "Open WangDuoPrint to grant Bluetooth permission"
-                    !btEnabled -> PrinterInfo.STATUS_UNAVAILABLE to
-                        "Turn on Bluetooth to print"
-                    else -> PrinterInfo.STATUS_IDLE to
-                        "${settings.paperWidth.label} ($modeLabel) • $selectedAddress"
+            val printerInfos = mutableListOf<PrinterInfo>()
+            val newSignatures = LinkedHashMap<PrinterId, Triple<String, Boolean, PaperWidth>>()
+
+            for (printer in savedPrinters) {
+                val printerId = generatePrinterId(printer.id)
+                val settings = printer.toPrinterSettings()
+                val modeLabel = if (printer.useWidePaperForChrome) "Chrome Anti-Clip" else "Native Roll"
+
+                val (status, description) = when (printer.connectionType) {
+                    PrinterConnectionType.NETWORK -> {
+                        val validEndpoint = SavedPrinter.isValidHost(printer.host.orEmpty()) &&
+                            SavedPrinter.isValidPort(printer.port)
+                        if (validEndpoint) {
+                            PrinterInfo.STATUS_IDLE to
+                                "Network • ${printer.paperWidth.label} ($modeLabel) • ${printer.endpointLabel}"
+                        } else {
+                            PrinterInfo.STATUS_UNAVAILABLE to
+                                "Invalid network IP/port. Edit in WangDuoPrint"
+                        }
+                    }
+
+                    PrinterConnectionType.BLUETOOTH -> {
+                        when {
+                            !hasBtPermission -> PrinterInfo.STATUS_UNAVAILABLE to
+                                "Open WangDuoPrint to grant Bluetooth permission"
+                            !btEnabled -> PrinterInfo.STATUS_UNAVAILABLE to
+                                "Turn on Bluetooth to print"
+                            printer.bluetoothAddress.isNullOrBlank() -> PrinterInfo.STATUS_UNAVAILABLE to
+                                "Missing Bluetooth address. Edit in WangDuoPrint"
+                            else -> PrinterInfo.STATUS_IDLE to
+                                "Bluetooth • ${printer.paperWidth.label} ($modeLabel) • ${printer.bluetoothAddress}"
+                        }
+                    }
                 }
 
-                printers.add(
-                    PrinterInfo.Builder(printerId, name, status)
+                printerInfos.add(
+                    PrinterInfo.Builder(printerId, printer.name, status)
                         .setDescription(description)
                         .setCapabilities(buildCapabilities(printerId, settings))
                         .build()
                 )
-                addedAddresses.add(selectedAddress.uppercase())
-            }
-
-            // 2. Additional paired thermal printer candidates so Chrome lists them dynamically
-            if (hasPermission) {
-                val pairedThermal = btManager.getPairedDevices().filter { it.isLikelyThermalPrinter }
-                for (device in pairedThermal) {
-                    if (addedAddresses.contains(device.address.uppercase())) continue
-                    val printerId = generatePrinterId(device.address)
-                    val status = if (btEnabled) PrinterInfo.STATUS_IDLE else PrinterInfo.STATUS_UNAVAILABLE
-                    val description = if (btEnabled) {
-                        "${settings.paperWidth.label} ($modeLabel) • Paired (${device.address})"
-                    } else {
-                        "Turn on Bluetooth to print"
-                    }
-                    printers.add(
-                        PrinterInfo.Builder(printerId, device.name, status)
-                            .setDescription(description)
-                            .setCapabilities(buildCapabilities(printerId, settings))
-                            .build()
-                    )
-                    addedAddresses.add(device.address.uppercase())
-                }
-            }
-
-            // 3. Fallback placeholder if no configured or paired thermal printer exists yet
-            if (printers.isEmpty()) {
-                val fallbackId = generatePrinterId(UNCONFIGURED_PRINTER_ID)
-                val description = if (!hasPermission) {
-                    "Open WangDuoPrint to grant Bluetooth permission"
-                } else {
-                    "Open WangDuoPrint to select your Bluetooth printer"
-                }
-                printers.add(
-                    PrinterInfo.Builder(fallbackId, "WangDuoPrint (Select Printer)", PrinterInfo.STATUS_UNAVAILABLE)
-                        .setDescription(description)
-                        .setCapabilities(buildCapabilities(fallbackId, settings))
-                        .build()
+                newSignatures[printerId] = Triple(
+                    printer.name,
+                    printer.useWidePaperForChrome,
+                    printer.paperWidth
                 )
             }
 
-            val signature = settings.useWidePaperForChrome to settings.paperWidth
-            val capabilitiesChanged = lastCapabilitiesSignature != null && lastCapabilitiesSignature != signature
-            lastCapabilitiesSignature = signature
-
-            if (capabilitiesChanged && publishedPrinterIds.isNotEmpty()) {
-                // Force Android Print Spooler to drop stale cached MediaSize defaults cleanly
-                removePrinters(publishedPrinterIds.toList())
-                publishedPrinterIds.clear()
-            } else {
-                val newIds = printers.map { it.id }.toSet()
-                val toRemove = publishedPrinterIds.filterNot { it in newIds }
-                if (toRemove.isNotEmpty()) {
-                    removePrinters(toRemove)
-                }
+            if (printerInfos.isEmpty()) {
+                val fallbackId = generatePrinterId(UNCONFIGURED_PRINTER_ID)
+                val defaultSettings = PrinterSettings()
+                printerInfos.add(
+                    PrinterInfo.Builder(
+                        fallbackId,
+                        "WangDuoPrint (Add a Printer)",
+                        PrinterInfo.STATUS_UNAVAILABLE
+                    )
+                        .setDescription("Open WangDuoPrint to add Bluetooth or Network printers")
+                        .setCapabilities(buildCapabilities(fallbackId, defaultSettings))
+                        .build()
+                )
+                newSignatures[fallbackId] = Triple(
+                    "WangDuoPrint (Add a Printer)",
+                    defaultSettings.useWidePaperForChrome,
+                    defaultSettings.paperWidth
+                )
             }
 
-            addPrinters(printers)
+            val newIds = printerInfos.map { it.id }.toSet()
+            val toRemove = publishedPrinterIds.filter { id ->
+                id !in newIds || (lastPrinterSignatures[id] != null && lastPrinterSignatures[id] != newSignatures[id])
+            }
+            if (toRemove.isNotEmpty()) {
+                removePrinters(toRemove)
+            }
+
+            addPrinters(printerInfos)
+
             publishedPrinterIds.clear()
-            publishedPrinterIds.addAll(printers.map { it.id })
+            publishedPrinterIds.addAll(newIds)
+            lastPrinterSignatures.clear()
+            lastPrinterSignatures.putAll(newSignatures)
         }
 
         private fun buildCapabilities(

@@ -1,5 +1,8 @@
 package com.kyrozyn.wangduoprint.domain.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class PaperWidth(
     val widthMm: Int,
     val dotsWidth: Int,

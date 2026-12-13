@@ -26,10 +26,12 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        viewModel.refreshSystemState(probeConnection = false)
+        viewModel.refreshSystemState()
         val deniedAll = results.values.isNotEmpty() && results.values.all { !it }
         if (deniedAll) {
-            viewModel.showSnackbar("Bluetooth permission denied. Enable it in App Settings to print.")
+            viewModel.showSnackbar(
+                "Bluetooth permission denied. Network printers still work; grant BT permission in Settings to use Bluetooth printers."
+            )
         }
     }
 
@@ -40,7 +42,7 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    viewModel.refreshSystemState(probeConnection = false)
+                    viewModel.refreshSystemState()
                 }
             }
         )
@@ -59,18 +61,15 @@ class MainActivity : ComponentActivity() {
                     onOpenPrintSettings = ::openSystemPrintSettings,
                     onOpenBluetoothSettings = ::openSystemBluetoothSettings,
                     onRefreshDevices = viewModel::refreshPairedDevices,
-                    onSelectPrinter = viewModel::selectPrinter,
-                    onProbeConnection = { viewModel.probeSelectedPrinter(showFeedback = true) },
-                    onPaperWidthChange = viewModel::setPaperWidth,
-                    onRenderModeChange = viewModel::setRenderMode,
-                    onDensityChange = viewModel::setPrintDensity,
-                    onSmartAutoCropChange = viewModel::setSmartAutoCrop,
-                    onUseWidePaperForChromeChange = viewModel::setUseWidePaperForChrome,
-                    onPrintScaleChange = viewModel::setPrintScalePercent,
-                    onCompactVerticalSpacingChange = viewModel::setCompactVerticalSpacing,
-                    onFeedLinesChange = viewModel::setFeedLines,
-                    onAutoCutChange = viewModel::setAutoCut,
-                    onCashDrawerChange = viewModel::setCashDrawer,
+                    onAddBluetoothPrinter = viewModel::addBluetoothPrinter,
+                    onAddNetworkPrinter = viewModel::addNetworkPrinter,
+                    onUpdatePrinter = viewModel::updatePrinter,
+                    onDeletePrinter = viewModel::deletePrinter,
+                    onProbePrinter = { printer -> viewModel.probePrinter(printer, showFeedback = true) },
+                    onTestNetworkEndpoint = viewModel::testNetworkEndpoint,
+                    onStartLanScan = viewModel::startLanScan,
+                    onStopLanScan = viewModel::stopLanScan,
+                    onClearLanScanFeedback = viewModel::clearLanScanFeedback,
                     onRunTestPrint = viewModel::runTestPrint,
                     onClearHistory = viewModel::clearHistory,
                     onSnackbarConsumed = viewModel::consumeSnackbar

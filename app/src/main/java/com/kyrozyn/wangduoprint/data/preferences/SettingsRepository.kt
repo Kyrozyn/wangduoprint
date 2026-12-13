@@ -10,11 +10,14 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kyrozyn.wangduoprint.domain.model.PaperWidth
-import com.kyrozyn.wangduoprint.domain.model.PrinterSettings
+import com.kyrozyn.wangduoprint.domain.model.PrinterConnectionType
 import com.kyrozyn.wangduoprint.domain.model.RenderMode
+import com.kyrozyn.wangduoprint.domain.model.SavedPrinter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
 import java.io.IOException
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -24,6 +27,10 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 class SettingsRepository(private val context: Context) {
 
     private object Keys {
+        val SAVED_PRINTERS_JSON = stringPreferencesKey("saved_printers_json")
+        val LEGACY_MIGRATED = booleanPreferencesKey("legacy_printers_migrated")
+
+        // Legacy single-printer flat keys (v1.0.0 - v1.0.4) kept for seamless migration
         val PRINTER_ADDRESS = stringPreferencesKey("selected_printer_address")
         val PRINTER_NAME = stringPreferencesKey("selected_printer_name")
         val PAPER_WIDTH_MM = intPreferencesKey("paper_width_mm")
@@ -38,7 +45,12 @@ class SettingsRepository(private val context: Context) {
         val CASH_DRAWER = booleanPreferencesKey("cash_drawer_enabled")
     }
 
-    val settingsFlow: Flow<PrinterSettings> = context.settingsDataStore.data
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val printersFlow: Flow<List<SavedPrinter>> = context.settingsDataStore.data
         .catch { exception ->
             if (exception is IOException) {
                 emit(emptyPreferences())
@@ -46,94 +58,96 @@ class SettingsRepository(private val context: Context) {
                 throw exception
             }
         }
-        .map { prefs ->
-            PrinterSettings(
-                selectedPrinterAddress = prefs[Keys.PRINTER_ADDRESS],
-                selectedPrinterName = prefs[Keys.PRINTER_NAME],
-                paperWidth = PaperWidth.fromWidthMm(prefs[Keys.PAPER_WIDTH_MM] ?: PaperWidth.MM_58.widthMm),
-                printDensity = (prefs[Keys.PRINT_DENSITY] ?: 55).coerceIn(0, 100),
-                renderMode = RenderMode.fromName(prefs[Keys.RENDER_MODE]),
-                smartAutoCrop = prefs[Keys.SMART_AUTO_CROP] ?: true,
-                useWidePaperForChrome = prefs[Keys.USE_WIDE_PAPER_FOR_CHROME] ?: true,
-                printScalePercent = (prefs[Keys.PRINT_SCALE_PERCENT] ?: 100).coerceIn(60, 100),
-                compactVerticalSpacing = prefs[Keys.COMPACT_VERTICAL_SPACING] ?: false,
-                feedLinesAfterPrint = (prefs[Keys.FEED_LINES] ?: 4).coerceIn(0, 10),
-                autoCutEnabled = prefs[Keys.AUTO_CUT] ?: false,
-                cashDrawerEnabled = prefs[Keys.CASH_DRAWER] ?: false
-            )
-        }
+        .map { prefs -> extractPrinters(prefs) }
 
-    suspend fun selectPrinter(address: String, name: String) {
+    suspend fun migrateLegacyIfNeeded() {
         context.settingsDataStore.edit { prefs ->
-            prefs[Keys.PRINTER_ADDRESS] = address
-            prefs[Keys.PRINTER_NAME] = name
+            if (prefs[Keys.SAVED_PRINTERS_JSON] == null && prefs[Keys.LEGACY_MIGRATED] != true) {
+                val migrated = extractPrinters(prefs)
+                prefs[Keys.SAVED_PRINTERS_JSON] = json.encodeToString(migrated)
+                prefs[Keys.LEGACY_MIGRATED] = true
+            }
         }
     }
 
-    suspend fun clearPrinter() {
+    suspend fun savePrinter(printer: SavedPrinter) {
+        val normalized = normalizePrinter(printer)
         context.settingsDataStore.edit { prefs ->
-            prefs.remove(Keys.PRINTER_ADDRESS)
-            prefs.remove(Keys.PRINTER_NAME)
+            val current = extractPrinters(prefs).toMutableList()
+            val index = current.indexOfFirst { it.id == normalized.id }
+            if (index >= 0) {
+                current[index] = normalized
+            } else {
+                current.add(normalized)
+            }
+            prefs[Keys.SAVED_PRINTERS_JSON] = json.encodeToString(current)
+            prefs[Keys.LEGACY_MIGRATED] = true
         }
     }
 
-    suspend fun setPaperWidth(paperWidth: PaperWidth) {
+    suspend fun deletePrinter(printerId: String) {
         context.settingsDataStore.edit { prefs ->
-            prefs[Keys.PAPER_WIDTH_MM] = paperWidth.widthMm
+            val updated = extractPrinters(prefs).filterNot { it.id == printerId }
+            prefs[Keys.SAVED_PRINTERS_JSON] = json.encodeToString(updated)
+            prefs[Keys.LEGACY_MIGRATED] = true
         }
     }
 
-    suspend fun setPrintDensity(density: Int) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.PRINT_DENSITY] = density.coerceIn(0, 100)
-        }
+    suspend fun getPrinterById(printerId: String): SavedPrinter? {
+        return printersFlow.first().firstOrNull { it.id == printerId }
     }
 
-    suspend fun setRenderMode(renderMode: RenderMode) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.RENDER_MODE] = renderMode.name
+    private fun extractPrinters(prefs: Preferences): List<SavedPrinter> {
+        val rawJson = prefs[Keys.SAVED_PRINTERS_JSON]
+        if (rawJson != null) {
+            return runCatching { json.decodeFromString<List<SavedPrinter>>(rawJson) }
+                .getOrDefault(emptyList())
+                .map(::normalizePrinter)
         }
+
+        if (prefs[Keys.LEGACY_MIGRATED] != true) {
+            val legacyAddress = prefs[Keys.PRINTER_ADDRESS]?.trim()
+            if (!legacyAddress.isNullOrBlank()) {
+                val legacyName = prefs[Keys.PRINTER_NAME]?.trim()?.takeIf { it.isNotBlank() } ?: legacyAddress
+                return listOf(
+                    SavedPrinter(
+                        id = SavedPrinter.legacyBluetoothId(legacyAddress),
+                        name = legacyName,
+                        connectionType = PrinterConnectionType.BLUETOOTH,
+                        bluetoothAddress = legacyAddress,
+                        paperWidth = PaperWidth.fromWidthMm(prefs[Keys.PAPER_WIDTH_MM] ?: PaperWidth.MM_58.widthMm),
+                        printDensity = (prefs[Keys.PRINT_DENSITY] ?: 55).coerceIn(0, 100),
+                        renderMode = RenderMode.fromName(prefs[Keys.RENDER_MODE]),
+                        smartAutoCrop = prefs[Keys.SMART_AUTO_CROP] ?: true,
+                        useWidePaperForChrome = prefs[Keys.USE_WIDE_PAPER_FOR_CHROME] ?: true,
+                        printScalePercent = (prefs[Keys.PRINT_SCALE_PERCENT] ?: 100).coerceIn(60, 100),
+                        compactVerticalSpacing = prefs[Keys.COMPACT_VERTICAL_SPACING] ?: false,
+                        feedLinesAfterPrint = (prefs[Keys.FEED_LINES] ?: 4).coerceIn(0, 10),
+                        autoCutEnabled = prefs[Keys.AUTO_CUT] ?: false,
+                        cashDrawerEnabled = prefs[Keys.CASH_DRAWER] ?: false
+                    )
+                )
+            }
+        }
+
+        return emptyList()
     }
 
-    suspend fun setSmartAutoCrop(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.SMART_AUTO_CROP] = enabled
+    private fun normalizePrinter(printer: SavedPrinter): SavedPrinter {
+        val trimmedHost = printer.host?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmedBt = printer.bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbackName = when (printer.connectionType) {
+            PrinterConnectionType.BLUETOOTH -> trimmedBt ?: "Bluetooth Printer"
+            PrinterConnectionType.NETWORK -> trimmedHost?.let { "$it:${printer.port}" } ?: "Network Printer"
         }
-    }
-
-    suspend fun setUseWidePaperForChrome(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.USE_WIDE_PAPER_FOR_CHROME] = enabled
-        }
-    }
-
-    suspend fun setPrintScalePercent(percent: Int) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.PRINT_SCALE_PERCENT] = percent.coerceIn(60, 100)
-        }
-    }
-
-    suspend fun setCompactVerticalSpacing(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.COMPACT_VERTICAL_SPACING] = enabled
-        }
-    }
-
-    suspend fun setFeedLinesAfterPrint(lines: Int) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.FEED_LINES] = lines.coerceIn(0, 10)
-        }
-    }
-
-    suspend fun setAutoCutEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.AUTO_CUT] = enabled
-        }
-    }
-
-    suspend fun setCashDrawerEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.CASH_DRAWER] = enabled
-        }
+        return printer.copy(
+            name = printer.name.trim().ifBlank { fallbackName },
+            bluetoothAddress = trimmedBt,
+            host = trimmedHost,
+            port = if (SavedPrinter.isValidPort(printer.port)) printer.port else SavedPrinter.DEFAULT_NETWORK_PORT,
+            printDensity = printer.printDensity.coerceIn(0, 100),
+            printScalePercent = printer.printScalePercent.coerceIn(60, 100),
+            feedLinesAfterPrint = printer.feedLinesAfterPrint.coerceIn(0, 10)
+        )
     }
 }
